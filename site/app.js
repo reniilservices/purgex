@@ -459,7 +459,7 @@ async function loadProof() {
     ['PRGX burned', [j.supply < START ? `${amount(START - j.supply)} PRGX destroyed for good` : 'None yet. Be the first from the Sort page'], A.PRGX],
     ['Who controls the PRGX token', [!j.tokenOwner ? 'Could not be read just now' : gone(j.tokenOwner) ? 'Nobody. Ownership was given up' : `One wallet, ${short(j.tokenOwner)}`], A.PRGX],
     ...(j.farm ? [['Staking', ['PRGX rewards are paid in up front. The owner can add rewards, but cannot take stakes or pause unstaking'], P.STAKE]] : []),
-    [j.farm ? 'Who controls the old staking' : 'Who controls staking', who, A.STAKING],
+    ...(who[1] ? [] : [[j.farm ? 'Who controls the old staking' : 'Who controls staking', who, A.STAKING]]), // while one wallet controls it, the Stake page says so next to the form
     ['Treasury', [`${amount(j.treasury)} PRGX. Moving it needs ${j.required} of ${j.signers} signatures`], A.TREASURY],
     ['Main pool', [`${amount(j.poolPrgx)} PRGX and ${amount(j.poolPls)} PLS${usd}. A pool this size moves on small trades`], A.POOL],
     ...LOCKS.map(([n, a, d]) => [n, [`Locked until ${d}`], a]),
