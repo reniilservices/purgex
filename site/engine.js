@@ -190,7 +190,7 @@ async function plsUsd() {
 async function bestRoutes(items) {
   const list = [];
   items.forEach((it, i) => {
-    const paths = [[it.from, it.to], ...(it.hops || HOPS).filter(h => h !== it.from && h !== it.to).map(h => [it.from, h, it.to])];
+    const paths = it.paths || [[it.from, it.to], ...(it.hops || HOPS).filter(h => h !== it.from && h !== it.to).map(h => [it.from, h, it.to])];
     for (const r of ROUTERS) for (const path of r.direct ? paths.slice(0, 1) : paths) list.push({ i, r, path, amt: it.amt });
   });
   const res = await multi(list.map(q => [q.r.router, amountsOut(q.amt, q.path)]));
@@ -205,6 +205,16 @@ async function bestRoutes(items) {
   const sm = await multi(probe.map(p => [p.b.router, amountsOut(p.small, p.b.path)]));
   probe.forEach((p, k) => { const s = Number(lastWord(sm[k])); if (s > 1000) p.b.impact = Math.max(0, 1 - Number(p.b.out) / (s * 1000)); });
   return best;
+}
+// Coins on the Swap page. PLS stands for the native coin; routes use WPLS for it.
+const SWAP = [['PLS', 18, A.WPLS], ['PRGX', 18, A.PRGX], ['pDAI', 18], ['PCOCK', 18], ['PRVX', 18], ['PLSX', 18], ['HEX', 8], ['INC', 18], ['DAI', 18], ['USDC', 6], ['USDT', 6], ['WETH', 18], ['WBTC', 8]]
+  .map(([sym, dec, addr]) => ({ sym, dec, addr: addr || addrOf(sym), native: sym === 'PLS' }));
+async function swapRoute(from, to, amt) {
+  const mids = [A.WPLS, ...HOPS, ...['PRVX', 'PCOCK', 'WETH', 'WBTC'].map(addrOf)].filter(m => m !== from && m !== to);
+  const paths = [[from, to], ...mids.map(m => [from, m, to])];
+  // Coins that only trade well against PLS need one more step on the way in or out of PRGX.
+  if (from !== A.WPLS && to !== A.WPLS) for (const m of ['PRVX', 'PCOCK'].map(addrOf)) if (m !== from && m !== to) paths.push(to === A.PRGX ? [from, A.WPLS, m, to] : from === A.PRGX ? [from, m, A.WPLS, to] : [from, A.WPLS, m, to]);
+  return (await bestRoutes([{ from, to, amt, paths }]))[0];
 }
 const buyRoute = async (pls, to = A.PRGX) => (await bestRoutes([{ from: A.WPLS, to, amt: pls, hops: to === A.PRGX ? [...HOPS, ...['PRVX', 'PCOCK', 'WETH', 'WBTC'].map(addrOf)] : HOPS }]))[0];
 
@@ -454,5 +464,5 @@ async function history() {
   return l.map(x => ({ t: x[0] * 1000, price: x[4], volume: x[5] })).sort((a, b) => a.t - b.t);
 }
 
-root.PX = { stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+root.PX = { SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

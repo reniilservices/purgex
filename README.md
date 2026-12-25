@@ -4,6 +4,7 @@ Checks a PulseChain wallet, tests which tokens can really be sold, and swaps the
 
 - `site/` is the whole website. Plain HTML, CSS and JavaScript, no build step. Netlify publishes this folder.
   Price history on the Stats page comes from GeckoTerminal; everything else is read from PulseChain.
+  The Swap page trades 13 trusted coins at the best price across PulseX V1, PulseX V2, 9mm V2 and 9inch V2, with no added fee.
 - `contracts/PurgeXZap.sol` joins a PRGX pool with one token.
 - `contracts/PurgeXRewards.sol` pays PRGX to people who stake a pool share, or PRGX itself.
 

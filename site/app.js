@@ -250,6 +250,7 @@ function accountChanged() {
   const page = current();
   if (page === 'sort' && state.account && !(state.run && !state.run.done) && (!state.scan || state.scan.owner !== state.account)) startScan(state.account);
   else if (state.scan) drawTicket();
+  if (page === 'swap') loadSwap();
   if (page === 'stake') loadStake();
   if (page === 'pools') loadPools();
 }
@@ -418,6 +419,82 @@ function drawStake(busy) {
   }
   box.replaceChildren(el('div', { className: 'stake-grid' }, mine, facts));
 }
+
+/* ---------- swap ---------- */
+const sw = { from: 'PLS', to: 'PRGX', amt: '', q: null, sure: false, bal: {}, gp: 0n, busy: false, msg: null, no: 0, timer: 0 };
+const coinOf = s => P.SWAP.find(c => c.sym === s);
+const swapGas = q => BigInt(120000 + 110000 * (q ? q.path.length : 2));
+async function loadSwap() {
+  drawSwap();
+  const me = state.account;
+  try {
+    const [gp, pls, r] = await Promise.all([rpc('eth_gasPrice'), me ? rpc('eth_getBalance', [me, 'latest']) : '0x0', me ? P.multi(P.SWAP.map(c => [c.addr, call('balanceOf(address)', me)])) : []]);
+    if (me !== state.account) return;
+    sw.gp = BigInt(gp); sw.bal = {}; r.forEach((x, i) => { const c = P.SWAP[i]; sw.bal[c.sym] = c.native ? BigInt(pls) : x.ok ? P.num(x.data) : null; });
+  } catch (e) { sw.msg = [plain(e), true]; }
+  if (!sw.busy) drawSwap();
+}
+const swapMax = c => { const b = sw.bal[c.sym] || 0n, keep = c.native ? 600000n * sw.gp : 0n; return b > keep ? b - keep : 0n; };
+function askSwap(quiet) {
+  clearTimeout(sw.timer); const no = ++sw.no, a = coinOf(sw.from), b = coinOf(sw.to), v = parse(sw.amt, a.dec);
+  if (!quiet) { sw.q = null; sw.sure = false; } showQuote(); if (!v) return;
+  sw.timer = setTimeout(async () => {
+    let q; try { q = await P.swapRoute(a.addr, b.addr, v); if (!q.out) q = { err: q.unknown ? 'PulseChain is not answering. Trying again soon.' : 'Nobody trades that amount of these two coins.' }; } catch (e) { q = { err: plain(e) }; }
+    if (no !== sw.no || sw.busy) return; sw.q = q; showQuote();
+    sw.timer = setTimeout(() => { if (current() === 'swap' && !sw.busy && no === sw.no) askSwap(true); }, 20000); // keep the price fresh
+  }, quiet ? 0 : 300);
+}
+function showQuote() {
+  const box = $('sw-quote'); if (!box) return;
+  const a = coinOf(sw.from), b = coinOf(sw.to), v = parse(sw.amt, a.dec), q = sw.q, on = !!state.account, big = q && (q.impact || 0) > 0.15, over = on && v && sw.bal[a.sym] !== undefined && v > swapMax(a);
+  const kids = [];
+  if (!v) kids.push(el('p', { className: 'hint' }, 'Enter an amount to see the price.'));
+  else if (!q) kids.push(el('p', { className: 'hint' }, 'Finding the best price…'));
+  else if (q.err) kids.push(el('p', { className: 'hint bad' }, q.err));
+  else {
+    const names = q.path.map(x => (P.SWAP.find(c => c.addr === x) || { sym: '?' }).sym), one = Number(q.out) / 10 ** b.dec / (Number(v) / 10 ** a.dec), flip = one < 0.001;
+    const rate = flip ? `1 ${b.sym} = ${(1 / one).toLocaleString('en', { maximumSignificantDigits: 5 })} ${a.sym}` : `1 ${a.sym} = ${one.toLocaleString('en', { maximumSignificantDigits: 5 })} ${b.sym}`;
+    kids.push(el('dl', { className: 'sums' }, [['You get about', `${amount(q.out, b.dec)} ${b.sym}`], ['At least', `${amount(q.out * BigInt(100 - state.slip) / 100n, b.dec)} ${b.sym}`], ['Price', rate], ['Lost to price movement', q.impact === undefined ? 'Too small to measure' : `${(q.impact * 100).toFixed(1)}%`], ['Route', `${q.venue}: ${names.join(' to ')}`], ['Network cost, about', sw.gp ? `${amount(swapGas(q) * sw.gp)} PLS` : '']].filter(r => r[1]).flatMap(([k, t], i) => [el('dt', {}, k), el('dd', { className: i ? '' : 'big' }, t)])));
+    if ((q.impact || 0) > 0.05) kids.push(el('p', { className: 'note' }, `The pools for this pair are small, so an amount this size moves the price a lot. A smaller swap gets a better rate.`));
+    if (big) kids.push(el('label', { className: 'opt' }, el('input', { type: 'checkbox', checked: sw.sure, on: { change: e => { sw.sure = e.target.checked; showQuote(); } } }), `Swap anyway and lose about ${Math.round(q.impact * 100)}%`));
+  }
+  if (over) kids.push(el('p', { className: 'hint bad' }, `You have ${amount(swapMax(a), a.dec)} ${a.sym} to use${a.native ? ' after keeping some for network fees' : ''}.`));
+  box.replaceChildren(...kids);
+  const btn = $('sw-go'); if (btn) { btn.disabled = sw.busy || !v || !q || !!q.err || over || (big && !sw.sure); btn.textContent = sw.busy ? 'Swapping…' : `Swap ${a.sym} for ${b.sym}`; }
+}
+function drawSwap() {
+  const a = coinOf(sw.from), b = coinOf(sw.to), on = !!state.account;
+  const pick = (id, side, other) => el('select', { id, disabled: sw.busy, on: { change: e => { const was = sw[side]; sw[side] = e.target.value; if (sw[side] === sw[other]) sw[other] = was; if (side === 'from') sw.amt = ''; sw.msg = null; drawSwap(); askSwap(); } } }, P.SWAP.map(c => el('option', { value: c.sym, selected: c.sym === sw[side] }, c.sym === 'DAI' ? 'DAI (bridged)' : c.sym)));
+  const inp = el('input', { id: 'sw-amt', inputMode: 'decimal', autocomplete: 'off', placeholder: '0', value: sw.amt, disabled: sw.busy, on: { input: e => { sw.amt = e.target.value; sw.msg = null; askSwap(); } } });
+  const have = c => on ? el('p', { className: 'hint' }, sw.bal[c.sym] === undefined ? 'Reading your balance…' : sw.bal[c.sym] === null ? 'Balance unavailable' : `${amount(sw.bal[c.sym], c.dec)} ${c.sym} in your wallet`) : null;
+  $('swap-body').replaceChildren(el('div', { className: 'panel swap' }, el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); if (!$('sw-go').disabled) doSwap(); } } },
+    el('label', { htmlFor: 'sw-amt' }, 'You pay'), el('div', { className: 'field' }, inp, on ? el('button', { className: 'btn ghost', type: 'button', disabled: sw.busy, on: { click: () => { sw.amt = exact(swapMax(a), a.dec); drawSwap(); askSwap(); } } }, 'Max') : null, el('label', { className: 'sr', htmlFor: 'sw-from' }, 'Coin you pay with'), pick('sw-from', 'from', 'to')), have(a),
+    el('button', { className: 'link', type: 'button', disabled: sw.busy, on: { click: () => { [sw.from, sw.to] = [sw.to, sw.from]; sw.amt = ''; sw.msg = null; drawSwap(); askSwap(); } } }, 'Switch the two coins'),
+    el('label', { htmlFor: 'sw-to' }, 'You get'), pick('sw-to', 'to', 'from'), have(b), el('div', { id: 'sw-quote', 'aria-live': 'polite' }),
+    el('label', {}, 'Cancel if the price drops more than ', el('select', { disabled: sw.busy, on: { change: e => { state.slip = +e.target.value; showQuote(); } } }, [1, 2, 5].map(n => el('option', { value: n, selected: state.slip === n }, n + '%')))),
+    on ? el('button', { className: 'btn wide', id: 'sw-go', type: 'submit' }, 'Swap') : el('button', { className: 'btn wide', type: 'button', on: { click: openWallets } }, 'Connect wallet to swap'),
+    on && !a.native ? el('p', { className: 'hint' }, 'You may need to sign twice: once to approve this exact amount, then the swap.') : null),
+    sw.msg ? el('p', { className: 'hint' + (sw.msg[1] ? ' bad' : ''), role: 'status' }, ...sw.msg[0] instanceof Array ? sw.msg[0] : [sw.msg[0]]) : null));
+  showQuote();
+}
+async function doSwap() {
+  const me = state.account, a = coinOf(sw.from), b = coinOf(sw.to), v = parse(sw.amt, a.dec), seen = sw.q.out;
+  sw.busy = true; sw.no++; clearTimeout(sw.timer); sw.msg = ['Check your wallet…']; drawSwap();
+  try {
+    let q = sw.q;
+    if (!a.native) await approve(a.addr, q.router, v);
+    // Price the same route again: time may have passed, and the approval belongs to this exchange.
+    const w = P.words(await view(q.router, call('getAmountsOut(uint256,address[])', v, q.path))), out = BigInt('0x' + w[w.length - 1]);
+    if (out < less(seen)) throw new Error('The price moved. Check the new price and try again');
+    const min = less(out), end = deadline();
+    const tx = a.native ? { value: v, data: call('swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)', min, q.path, me, end) }
+      : { data: call(b.native ? 'swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)' : 'swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)', v, min, q.path, me, end) };
+    const r = await send({ to: q.router, ...tx }), got = b.native ? plsFrom(r.logs, q.router) : tokenTo(r.logs, b.addr, me);
+    sw.msg = [[`Done. You got ${amount(got, b.dec)} ${b.sym}. `, out_(r.hash)]]; sw.amt = '';
+  } catch (e) { sw.msg = [e instanceof Pending ? 'Not confirmed yet. Check the explorer before trying again.' : rejected(e) ? 'Cancelled. Nothing was swapped.' : plain(e), true]; }
+  sw.busy = false; sw.q = null; sw.sure = false; await loadSwap(); if (sw.amt) askSwap();
+}
+const out_ = h => out(`${SCAN}/tx/${h}`, 'View');
 
 /* ---------- pools ---------- */
 const pl = { one: !!P.ZAP, pay: 'PLS', inOne: '', quote: null, list: null, id: 'PLS', msg: null, busy: false, inA: '', inB: '' };
@@ -611,12 +688,12 @@ async function loadProof() {
 }
 
 /* ---------- pages ---------- */
-const current = () => { const h = location.hash.slice(1); return h === 'proof' ? 'stats' : ['stake', 'pools', 'stats'].includes(h) ? h : 'sort'; }; // #proof: the page's old address
+const current = () => { const h = location.hash.slice(1); return h === 'proof' ? 'stats' : ['swap', 'stake', 'pools', 'stats'].includes(h) ? h : 'sort'; }; // #proof: the page's old address
 function route() {
   const p = current();
   document.querySelectorAll('[data-page]').forEach(s => { s.hidden = s.dataset.page !== p; });
   document.querySelectorAll('[data-nav]').forEach(a => a.dataset.nav === p ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  if (p === 'stake') loadStake(); if (p === 'pools') loadPools(); if (p === 'stats') { loadStats(); loadProof(); }
+  if (p === 'swap') loadSwap(); if (p === 'stake') loadStake(); if (p === 'pools') loadPools(); if (p === 'stats') { loadStats(); loadProof(); }
 }
 window.addEventListener('hashchange', route);
 $('connect').addEventListener('click', () => { if (!state.account) return openWallets(); location.hash = '#sort'; startScan(state.account); });
