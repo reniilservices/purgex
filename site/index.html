@@ -98,6 +98,10 @@
 </footer>
 
 <dialog id="wallets" aria-labelledby="wallets-title"><h2 id="wallets-title">Choose a wallet</h2><div id="wallet-list"></div><form method="dialog"><button class="btn ghost">Close</button></form></dialog>
+<dialog id="tx" aria-labelledby="tx-title">
+  <svg class="pulse" viewBox="0 0 320 70" aria-hidden="true"><path class="line" d="M0 40H112L124 30L136 48L152 8L170 64L182 40H320"/><path class="spark" pathLength="100" d="M0 40H112L124 30L136 48L152 8L170 64L182 40H320"/><g class="tick"><circle cx="160" cy="35" r="26"/><path d="M148 36L157 45L173 26"/></g></svg>
+  <h2 id="tx-title"></h2><div id="tx-body"></div><p id="tx-say" class="sr" role="status"></p><button class="btn wide" id="tx-close" type="button">Hide</button>
+</dialog>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 </body>

@@ -127,6 +127,7 @@ function drawClear() {
   $('ticket').replaceChildren(...kids);
 }
 async function clearOut(list) {
+  if (txGoing()) return;
   const me = state.account;
   state.run = { clear: true, steps: [], got: 0n, bought: 0n, sold: [], done: false, stop: false, burnt: 0n };
   drawList(); drawRun();
@@ -258,19 +259,49 @@ function accountChanged() {
 /* ---------- transactions ---------- */
 const rejected = e => e && (e.code === 4001 || /reject|denied|cancel/i.test(e.message || ''));
 const plain = e => { const m = String(e && (e.shortMessage || e.message) || e).replace(/execution reverted:?\s*/i, '').trim(); return m ? m.slice(0, 140) : 'The transaction would fail'; };
+const txError = e => e instanceof Pending ? 'Not confirmed yet. Check the explorer before trying again.' : rejected(e) ? 'Cancelled.' : plain(e);
+/* The progress window: one row per transaction, moved along by send() and approve(). */
+let tx = null;
+const txGoing = () => tx && !tx.end && (drawTx(), $('tx').open || $('tx').showModal(), true);
+const txRow = (st, sub, hash) => { if (!tx || tx.end) return; Object.assign(tx.rows[tx.at], { st, sub, hash: hash || tx.rows[tx.at].hash }); tx.sent = st === 'now' && hash ? Date.now() : 0; drawTx(); };
+async function withTx(title, done, fn) {
+  if (txGoing()) throw new Error('Finish the transaction already running first');
+  if (state.run && !state.run.done) throw new Error('Wait for the sale on the Sort page to finish first');
+  const t = tx = { title, rows: [{ text: title, st: 'now', sub: 'Getting it ready' }], at: 0, sent: 0, end: '' };
+  drawTx(); $('tx').showModal(); const tick = setInterval(() => tx === t && t.sent && drawTx(), 1000);
+  try { const got = await fn(); t.end = 'ok'; t.title = typeof got === 'string' ? got : done; return got; }
+  catch (e) {
+    const row = t.rows[t.at], before = t.rows.slice(0, t.at).some(x => x.st === 'ok'), late = e instanceof Pending;
+    Object.assign(row, { st: late || !rejected(e) ? 'bad' : 'skip-step', sub: rejected(e) ? 'You cancelled this in your wallet.' : late ? 'Not confirmed yet. Check it on the explorer before trying again.' : plain(e), hash: e.hash || row.hash });
+    t.end = 'bad'; t.title = late ? 'Still waiting' : rejected(e) ? 'Cancelled' : 'It did not go through';
+    if (before && !late) t.note = 'The approval went through but the last step did not. You can try again.';
+    throw e;
+  } finally { clearInterval(tick); t.sent = 0; drawTx(); }
+}
+function drawTx() {
+  const t = tx, stage = t.end || (t.sent ? 'sent' : 'wait'), secs = t.sent ? Math.floor((Date.now() - t.sent) / 1000) : 0;
+  $('tx').dataset.stage = stage; $('tx-title').textContent = t.title;
+  $('tx-body').replaceChildren(el('ul', { className: 'steps' }, t.rows.map((x, i) => el('li', { className: x.st }, el('i', { 'aria-hidden': 'true' }), el('div', {}, x.text, el('small', {}, x.sub, i === t.at && secs > 2 ? ` ${secs} seconds so far.` : '', x.hash ? [' ', out(`${SCAN}/tx/${x.hash}`, 'View')] : null))))),
+    ...(t.note ? [el('p', { className: 'note' }, t.note)] : []), ...(stage === 'sent' ? [el('p', { className: 'hint' }, 'You can hide this. The transaction carries on, but keep the page open.')] : []));
+  const say = t.rows[t.at].text + '. ' + (t.end ? t.title : t.rows[t.at].sub); if ($('tx-say').textContent !== say) $('tx-say').textContent = say; // read aloud once per change, not every second
+  $('tx-close').textContent = !t.end ? 'Hide' : t.end === 'ok' ? 'Done' : 'Close'; $('tx-close').className = 'btn wide' + (t.end === 'ok' ? '' : ' ghost');
+}
 class Pending extends Error { constructor(h) { super('Still waiting for PulseChain to confirm'); this.hash = h; } }
 async function send(tx) {
   const p = state.provider, from = state.account;
+  txRow('now', 'Checking it will work');
   await onChain(p);
   const [now] = await p.request({ method: 'eth_accounts' });
   if (!now || now.toLowerCase() !== from) throw new Error('The connected account changed');
   const t = { from, to: tx.to, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) };
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // also catches a transaction that would fail
+  txRow('now', 'Confirm it in your wallet');
   const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });
+  txRow('now', 'Sent. PulseChain is processing it, usually in 10 to 30 seconds.', hash);
   for (let i = 0; i < 120; i++) {
     await P.sleep(2500);
     let r = null; try { r = await rpc('eth_getTransactionReceipt', [hash]); } catch {}
-    if (r) { if (BigInt(r.status) !== 1n) throw Object.assign(new Error('The transaction failed on PulseChain'), { hash }); return { hash, logs: r.logs }; }
+    if (r) { if (BigInt(r.status) !== 1n) throw Object.assign(new Error('The transaction failed on PulseChain'), { hash }); txRow('ok', 'Confirmed', hash); return { hash, logs: r.logs }; }
   }
   throw new Pending(hash);
 }
@@ -283,9 +314,11 @@ const read = async (to, sig, ...a) => P.num(await view(to, call(sig, ...a)));
 const plsBal = async () => BigInt(await rpc('eth_getBalance', [state.account, 'latest']));
 async function approve(token, spender, amt) {
   if (await read(token, 'allowance(address,address)', state.account, spender) >= amt) return;
-  const data = call('approve(address,uint256)', spender, amt);
+  const data = call('approve(address,uint256)', spender, amt), known = P.SWAP.find(c => c.addr === token);
+  if (tx && !tx.end) { tx.rows[tx.at].st = 'todo'; tx.rows[tx.at].sub = 'After the approval'; tx.rows.splice(tx.at, 0, { text: known ? `Approve ${amount(amt, known.dec)} ${known.sym}` : 'Approve your pool share', st: 'now', sub: 'Getting it ready' }); drawTx(); }
   try { await view(token, data, state.account); } catch (e) { if (!(e instanceof P.Reverted)) throw e; await send({ to: token, data: call('approve(address,uint256)', spender, 0n) }); }
   await send({ to: token, data });
+  if (tx && !tx.end) { tx.at++; txRow('now', 'Getting it ready'); }
 }
 
 function step(text) { const s = { text, st: 'now', sub: '' }; state.run.steps.push(s); drawRun(); return s; }
@@ -336,6 +369,7 @@ async function buyCoin() {
   } catch (e) { failed(s, e); }
 }
 async function sell(list) {
+  if (txGoing()) return;
   const get = state.get;
   state.run = { steps: [], got: 0n, bought: 0n, sold: [], done: false, stop: false, get, coin: state.coin, impact: state.buy && state.buy.impact || 0 };
   drawList(); drawRun();
@@ -377,10 +411,10 @@ async function loadStake() {
   try { state.proj = await P.project(state.account); } catch (e) { box.replaceChildren(el('p', { className: 'hint bad' }, plain(e)), el('button', { className: 'btn ghost', type: 'button', on: { click: loadStake } }, 'Try again')); return; }
   drawStake();
 }
-const act = (label, fn) => async e => {
+const act = (label, done, fn) => async e => {
   e && e.preventDefault();
   stakeMsg = [label + '. Check your wallet…']; drawStake(true);
-  try { await fn(); stakeMsg = ['Done.']; } catch (x) { stakeMsg = [rejected(x) ? 'Cancelled.' : plain(x), true]; }
+  try { await withTx(label, done, fn); stakeMsg = [done + '.']; } catch (x) { stakeMsg = [txError(x), true]; }
   await loadStake();
 };
 function drawNewStake(busy) {
@@ -388,15 +422,15 @@ function drawNewStake(busy) {
   const pool = el('div', { className: 'panel' }, el('h2', {}, 'The pool'), el('dl', { className: 'sums' }, [['Staked by everyone', amount(f.staked) + ' PRGX'], ['Paid out each day', live ? amount(f.rate * 86400n) + ' PRGX' : 'Nothing right now'], ...(live ? [['Rewards run until', new Date(f.finish * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })]] : [])].flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])),
     el('p', {}, 'Rewards are paid into the contract before they are promised. Nobody, including PurgeX, can take staked PRGX or pause unstaking.'));
   const note = stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null;
-  const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(label, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: dis, on: { click: () => { inp.value = exact(max, 18); } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: dis }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
+  const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(`${btn} ${amount(v)} PRGX`, `${amount(v)} PRGX ${btn.toLowerCase()}d`, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: dis, on: { click: () => { inp.value = exact(max, 18); } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: dis }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
   const mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'), !state.account ? [el('p', {}, 'Connect your wallet to see your stake and rewards.'), el('button', { className: 'btn', type: 'button', on: { click: openWallets } }, 'Connect wallet')] : [
     el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', { className: 'big' }, amount(f.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(f.pending) + ' PRGX')),
-    el('button', { className: 'btn ghost', type: 'button', disabled: dis || f.pending === 0n, on: { click: act('Claiming rewards', () => send({ to: P.STAKE, data: call('getReward()') })) } }, 'Claim rewards'),
+    el('button', { className: 'btn ghost', type: 'button', disabled: dis || f.pending === 0n, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: P.STAKE, data: call('getReward()') })) } }, 'Claim rewards'),
     form('st-in', 'Stake PRGX', j.balance, 'Stake', async v => { await approve(A.PRGX, P.STAKE, v); await send({ to: P.STAKE, data: call('stake(uint256)', v) }); }),
     form('st-out', 'Unstake PRGX', f.mine, 'Unstake', v => send({ to: P.STAKE, data: call('withdraw(uint256)', v) })), note]);
   const old = j.mine > 0n || j.pending > 0n ? el('div', { className: 'panel' }, el('h2', {}, 'Your old stake'), el('p', {}, 'This is in the original staking contract, which no longer pays new rewards. Take it out, then stake it here.'),
     el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', {}, amount(j.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(j.pending) + ' PRGX')),
-    el('div', { className: 'row' }, el('button', { className: 'btn', type: 'button', disabled: dis || j.mine === 0n, on: { click: act('Unstaking', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, 'Unstake all'), el('button', { className: 'btn ghost', type: 'button', disabled: dis || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claiming rewards', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'))) : null;
+    el('div', { className: 'row' }, el('button', { className: 'btn', type: 'button', disabled: dis || j.mine === 0n, on: { click: act('Unstake everything', 'Everything is unstaked', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, 'Unstake all'), el('button', { className: 'btn ghost', type: 'button', disabled: dis || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'))) : null;
   $('stake-body').replaceChildren(el('div', { className: 'stake-grid' }, mine, el('div', { className: 'stack' }, old, pool)));
 }
 function drawStake(busy) {
@@ -409,10 +443,10 @@ function drawStake(busy) {
   let mine;
   if (!state.account) mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'), el('p', {}, 'Connect your wallet to see your stake and rewards.'), el('button', { className: 'btn', type: 'button', on: { click: openWallets } }, 'Connect wallet'));
   else {
-    const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(label, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: !!busy, on: { click: () => { inp.value = `${max / E18}.${(max % E18).toString().padStart(18, '0')}`; } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: !!busy || j.paused }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
+    const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(`${btn} ${amount(v)} PRGX`, `${amount(v)} PRGX ${btn.toLowerCase()}d`, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: !!busy, on: { click: () => { inp.value = `${max / E18}.${(max % E18).toString().padStart(18, '0')}`; } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: !!busy || j.paused }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
     mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'),
       el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', { className: 'big' }, amount(j.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(j.pending) + ' PRGX')),
-      el('button', { className: 'btn ghost', type: 'button', disabled: !!busy || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claiming rewards', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'),
+      el('button', { className: 'btn ghost', type: 'button', disabled: !!busy || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'),
       form('st-in', 'Stake PRGX', j.balance, 'Stake', async v => { await approve(A.PRGX, A.STAKING, v); await send({ to: A.STAKING, data: call('stake(uint256)', v) }); }),
       form('st-out', 'Unstake PRGX', j.mine, 'Unstake', v => send({ to: A.STAKING, data: call('withdraw(uint256)', v) })),
       stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null);
@@ -480,8 +514,8 @@ function drawSwap() {
 async function doSwap() {
   const me = state.account, a = coinOf(sw.from), b = coinOf(sw.to), v = parse(sw.amt, a.dec), seen = sw.q.out;
   sw.busy = true; sw.no++; clearTimeout(sw.timer); sw.msg = ['Check your wallet…']; drawSwap();
-  try {
-    let q = sw.q;
+  const q = sw.q;
+  try { await withTx(`Swap ${sw.amt} ${a.sym} for ${b.sym}`, 'Done', async () => {
     if (!a.native) await approve(a.addr, q.router, v);
     // Price the same route again: time may have passed, and the approval belongs to this exchange.
     const w = P.words(await view(q.router, call('getAmountsOut(uint256,address[])', v, q.path))), out = BigInt('0x' + w[w.length - 1]);
@@ -490,7 +524,7 @@ async function doSwap() {
     const tx = a.native ? { value: v, data: call('swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)', min, q.path, me, end) }
       : { data: call(b.native ? 'swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)' : 'swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)', v, min, q.path, me, end) };
     const r = await send({ to: q.router, ...tx }), got = b.native ? plsFrom(r.logs, q.router) : tokenTo(r.logs, b.addr, me);
-    sw.msg = [[`Done. You got ${amount(got, b.dec)} ${b.sym}. `, out_(r.hash)]]; sw.amt = '';
+    sw.msg = [[`Done. You got ${amount(got, b.dec)} ${b.sym}. `, out_(r.hash)]]; sw.amt = ''; return `You got ${amount(got, b.dec)} ${b.sym}`; });
   } catch (e) { sw.msg = [e instanceof Pending ? 'Not confirmed yet. Check the explorer before trying again.' : rejected(e) ? 'Cancelled. Nothing was swapped.' : plain(e), true]; }
   sw.busy = false; sw.q = null; sw.sure = false; await loadSwap(); if (sw.amt) askSwap();
 }
@@ -510,7 +544,7 @@ async function loadPools() {
 async function poolAct(label, fn) {
   if (pl.busy) return;
   pl.busy = true; pl.msg = [label + '. Check your wallet…']; drawPools();
-  try { await fn(); pl.msg = ['Done.']; pl.inA = pl.inB = pl.inOne = ''; } catch (e) { pl.msg = [e instanceof Pending ? 'Not confirmed yet. Check the explorer before trying again.' : rejected(e) ? 'Cancelled.' : plain(e), true]; }
+  try { await withTx(label, 'Done', fn); pl.msg = ['Done.']; pl.inA = pl.inB = pl.inOne = ''; } catch (e) { pl.msg = [txError(e), true]; }
   pl.busy = false; await loadPools();
 }
 const less = v => v * BigInt(100 - state.slip) / 100n;
@@ -696,6 +730,7 @@ function route() {
   if (p === 'swap') loadSwap(); if (p === 'stake') loadStake(); if (p === 'pools') loadPools(); if (p === 'stats') { loadStats(); loadProof(); }
 }
 window.addEventListener('hashchange', route);
+$('tx-close').addEventListener('click', () => $('tx').close());
 $('connect').addEventListener('click', () => { if (!state.account) return openWallets(); location.hash = '#sort'; startScan(state.account); });
 $('look').addEventListener('submit', e => { e.preventDefault(); const v = $('addr').value.trim(), ok = isAddr(v); $('look-msg').classList.toggle('bad', !ok); $('look-msg').textContent = ok ? 'Checking is read-only. Nothing is approved or sold until you sign it.' : 'A wallet address is 0x followed by 40 letters and numbers.'; if (ok) startScan(v.toLowerCase()); });
 $('limit').addEventListener('change', e => { state.limit = +e.target.value; if (state.scan && !(state.run && !state.run.done)) { tick(); draw(); } });
