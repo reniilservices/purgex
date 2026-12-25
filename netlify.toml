@@ -1,2 +1,6 @@
+# The public site. For the setup page, make a second Netlify site with "Base directory" set to setup.
 [build]
   publish = "site"
+
+[build.environment]
+  NPM_FLAGS = "--omit=dev" # the packages are only for testing the contracts
