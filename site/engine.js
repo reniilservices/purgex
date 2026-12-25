@@ -243,6 +243,13 @@ async function sellTest(owner, toks) {
   }
 }
 
+/* Can an unsellable token at least be moved out? Sets t.move and the gas it takes. */
+const moveData = t => call('transfer(address,uint256)', A.TREASURY, t.balance);
+async function moveTest(owner, toks) {
+  const r = await rpcBatch(toks.map(t => ['eth_estimateGas', [{ from: owner, to: t.address, data: moveData(t) }]]));
+  toks.forEach((t, i) => { const g = r[i].ok ? BigInt(r[i].data) : 0n; t.move = r[i].ok === null ? 'untested' : r[i].ok && g < 600000n ? 'ok' : 'blocked'; t.moveGas = g; });
+}
+
 /* ---------- wallet scan ---------- */
 const getJson = async url => { for (let n = 0; n < 3; n++) { try { const r = await fetch(url, { signal: AbortSignal.timeout(15000) }); if (r.ok) return await r.json(); if (r.status === 404) return {}; } catch {} await sleep(500); } return null; };
 async function discover(owner, note) {
@@ -269,20 +276,22 @@ async function discover(owner, note) {
 const BAIT = /https?:|www\.|\b[\w-]+\.(com|net|org|io|xyz|gd|app|site|nf|top|vip|co|me|fi|gift)\b|claim|airdrop|reward|visit|voucher/i;
 
 async function inspect(owner, metas, ctx) {
-  const list = [...metas.keys()], per = 5;
-  const res = await multi(list.flatMap(a => [[a, call('balanceOf(address)', owner)], [a, call('decimals()')], [a, call('symbol()')], [a, call('factory()')], [a, call('token0()')]]));
+  const list = [...metas.keys()], per = 8;
+  const res = await multi(list.flatMap(a => [[a, call('balanceOf(address)', owner)], [a, call('decimals()')], [a, call('symbol()')], [a, call('factory()')], [a, call('token0()')], [a, call('UNDERLYING_ASSET_ADDRESS()')], [a, call('underlying()')], [a, call('asset()')]]));
+  const real = r => { const x = r.ok && asAddr(r.data); return !!x && BigInt(x) > 65535n; };
   const toks = [];
   list.forEach((a, i) => {
-    const [b, d, s, f, t0] = res.slice(i * per, i * per + per);
+    const [b, d, s, f, t0, ...under] = res.slice(i * per, i * per + per);
     if (b.ok === null) { toks.push({ address: a, symbol: metas.get(a).symbol || '?', name: metas.get(a).name || '', balance: 0n, decimals: 18, unknown: true }); return; }
     const bal = b.ok ? num(b.data) : 0n;
     if (!bal) return;
     const dec = d.ok ? Number(num(d.data) ?? 18n) : 18;
     toks.push({ address: a, balance: bal, decimals: dec > 36 ? 18 : dec, symbol: CORE[a] || (s.ok && asText(s.data)) || metas.get(a).symbol || '?', name: metas.get(a).name || '',
-      lp: !!(f.ok && t0.ok && ROUTERS.some(r => r.factory === asAddr(f.data))) });
+      lp: real(f) && real(t0), // a share of any exchange's pool, not only the ones we trade on
+      receipt: under.some(real) }); // proof of a deposit in a lending app or vault
   });
   ctx.note && ctx.note('price', toks.length);
-  const priced = toks.filter(t => !t.unknown && t.address !== A.PRGX && t.address !== A.WPLS && !t.lp);
+  const priced = toks.filter(t => !t.unknown && t.address !== A.PRGX && t.address !== A.WPLS && !t.lp && !t.receipt);
   const routes = await bestRoutes(priced.map(t => ({ from: t.address, to: A.WPLS, amt: t.balance })));
   priced.forEach((t, i) => { t.route = routes[i].router ? routes[i] : null; t.unknown = !t.route && routes[i].unknown; });
   toks.forEach(t => {
@@ -303,7 +312,8 @@ function describe(t) {
   const label = `${t.symbol} ${t.name}`;
   if (COPIES[t.address]) flags.push(`Ethereum-era copy of ${COPIES[t.address]}, not the bridged coin`);
   else if (!CORE[t.address] && t.address !== A.PRGX && [...Object.values(CORE), 'PLS', 'PRGX', 'ETH', 'BTC'].some(x => x.toUpperCase() === t.symbol.toUpperCase().trim())) flags.push(`Uses the ${t.symbol.toUpperCase()} name but is a different token`);
-  if (BAIT.test(label)) flags.push('Name looks like bait. Do not visit any site it mentions');
+  t.bait = BAIT.test(label);
+  if (t.bait) flags.push('Name looks like bait. Do not visit any site it mentions');
   if (t.tax) flags.push(t.tax >= 0.9 ? 'Takes more than half when sold' : `Takes up to ${t.tax * 100}% when sold`);
   if (t.route && t.route.impact > 0.15) flags.push(`Selling moves its price ${Math.round(t.route.impact * 100)}%`);
 }
@@ -312,6 +322,7 @@ function sort(t, limit) {
   if (t.unknown) return ['check', 'Could not be checked. Rescan to try again', false];
   if (t.address === A.PRGX) return ['keep', 'Your PRGX is never sold here', false];
   if (t.lp) return ['keep', 'Pool share. Remove it on the exchange to get both tokens back', false];
+  if (t.receipt) return ['keep', 'Looks like a receipt for a deposit. Take the deposit out in the app where you made it', false];
   if (CORE[t.address]) return ['keep', t.address === A.PDAI ? 'The real pDAI. Not pegged to $1' : t.address === A.PCOCK ? 'The real PCOCK' : 'Well-known asset', t.pls > t.gas && (t.address === A.WPLS || t.sell === 'ok')];
   if (!t.route || t.pls === 0n) return ['dead', 'No pool on the exchanges we check', false];
   if (t.pls <= t.gas) return ['dead', 'Costs more in gas than it pays', false];
@@ -417,5 +428,5 @@ async function zapQuote(p, pay, amount) {
   return { share, loss: fair > 0 ? Math.max(0, 1 - Number(share) / fair) : 0 };
 }
 
-root.PX = { livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+root.PX = { moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

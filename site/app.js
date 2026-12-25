@@ -31,16 +31,16 @@ function amount(v, dec = 18) {
 const money = u => u === null || u === undefined ? '' : u === 0 ? '$0' : u < 0.01 ? 'under $0.01' : '$' + u.toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function toWei(s) { const m = /^(\d+)(?:\.(\d{0,18}))?$/.exec(String(s).replace(/,/g, '').trim()); return m ? BigInt(m[1]) * E18 + BigInt((m[2] || '').padEnd(18, '0')) : null; }
 
-const state = { account: null, provider: null, scan: null, bin: 'sell', picked: new Set(), limit: 5, get: 'PLS', coin: 'pDAI', slip: 2, buy: null, buyFor: null, run: null, proj: null };
+const state = { account: null, provider: null, scan: null, bin: 'sell', picked: new Set(), trash: new Set(), sure: false, price: null, limit: 5, get: 'PLS', coin: 'pDAI', slip: 2, buy: null, buyFor: null, run: null, proj: null };
 const BINS = {
   sell: { name: 'Sell', say: 'Clutter that passed a test sale', title: 'Ready to sell', note: 'Each of these passed a test sale a moment ago. Untick anything you want to keep.' },
   check: { name: 'Check first', say: 'Heavy taxes, copycats and odd names', title: 'Look before you sell', note: 'These have a catch. Nothing here is ticked for you.' },
   keep: { name: 'Keep', say: 'PRGX, pool shares, known coins and anything of real value', title: 'Probably worth keeping', note: 'We never pick these for you. You can still sell some of them if you want to.' },
-  dead: { name: 'No sale', say: 'No buyers, or a trap that blocks selling', title: 'Nothing to sell here', note: 'Leave these alone. Hide them in your wallet app, and never visit a site named in a token.' },
+  dead: { name: 'No sale', say: 'No buyers, or a trap that blocks selling', title: 'Nobody will buy these', note: 'Clear them out by burning a little PRGX, or hide them in your wallet app. Never visit a site named in a token.' },
 };
 
 /* ---------- groups and list ---------- */
-const bucket = t => P.sort(t, state.limit);
+const bucket = t => P.sort(t, state.limit), bucketDead = t => bucket(t)[0] === 'dead';
 function drawBins() {
   const s = state.scan, box = $('bins');
   box.classList.toggle('sorted', !!s);
@@ -50,17 +50,18 @@ function drawBins() {
     hex.setAttribute('d', 'M100 8 L192 60 V160 L100 212 L8 160 V60 Z'); svg.append(hex);
     const inside = [el('span', { className: 'cell' }, svg, el('span', { className: 'in' }, s ? el('span', { className: 'n' }, String(s.tokens.filter(t => bucket(t)[0] === id).length)) : null, el('b', {}, b.name))),
       el('span', { className: 'say' }, b.say)];
-    const n = s ? el('button', { className: 'bin', type: 'button', on: { click: () => { state.bin = id; draw(); } } }, inside) : el('div', { className: 'bin' }, inside);
+    const n = s ? el('button', { className: 'bin', type: 'button', on: { click: () => { state.bin = id; if (state.run && state.run.done) state.run = null; draw(); } } }, inside) : el('div', { className: 'bin' }, inside);
     n.dataset.bin = id;
     if (s) n.setAttribute('aria-pressed', String(state.bin === id));
     return n;
   }));
 }
 function row(t) {
-  const [, why, can] = bucket(t), locked = !!state.run;
-  const box = can ? el('input', { type: 'checkbox', checked: state.picked.has(t.address), disabled: locked, 'aria-label': `Sell ${t.symbol}`, on: { change: e => { e.target.checked ? state.picked.add(t.address) : state.picked.delete(t.address); drawTicket(); } } }) : el('span');
+  const [bin, why, can] = bucket(t), locked = !!state.run;
+  const box = bin === 'dead' ? t.move === 'ok' ? el('input', { type: 'checkbox', checked: state.trash.has(t.address), disabled: locked, 'aria-label': `Clear out ${t.symbol}`, on: { change: e => { e.target.checked ? state.trash.add(t.address) : state.trash.delete(t.address); drawTicket(); } } }) : el('span') : can ? el('input', { type: 'checkbox', checked: state.picked.has(t.address), disabled: locked, 'aria-label': `Sell ${t.symbol}`, on: { change: e => { e.target.checked ? state.picked.add(t.address) : state.picked.delete(t.address); drawTicket(); } } }) : el('span');
   const warn = t.flags.length > 0;
-  const notes = warn ? (t.flags.includes(why) ? t.flags : [why, ...t.flags]) : [why];
+  const notes = warn ? (t.flags.includes(why) ? [...t.flags] : [why, ...t.flags]) : [why];
+  if (bin === 'dead' && t.move === 'blocked') notes.push('It blocks being moved too, so it can only be hidden');
   const worth = t.pls > 0n ? [el('b', {}, amount(t.pls) + ' PLS'), el('span', {}, money(t.usd))] : [el('b', {}, 'No price')];
   return el('li', { className: 'tok' }, box, el('span', { className: 'disc', 'aria-hidden': 'true' }, [...t.symbol.replace(/[^\p{L}\p{N}]/gu, '')].slice(0, 3).join('') || '?'),
     el('div', { className: 'who' }, el('div', { className: 'sym' }, t.symbol.slice(0, 40), out(`${SCAN}/token/${t.address}`, short(t.address))),
@@ -93,8 +94,78 @@ function coinPicker() {
   const pick = el('select', { 'aria-label': 'Which coin', on: { change: e => { state.coin = e.target.value; state.get = 'COIN'; drawTicket(); } } }, COINS.map(c => el('option', { value: c.sym, selected: c.sym === state.coin }, c.sym)));
   return [pick, ' ', target('COIN').about];
 }
+/* ---------- clearing out tokens nobody buys ----------
+   Costs PRGX worth BURN_RATE times the network fee of moving the tokens. That PRGX is burned. */
+const BURN_RATE = 1;
+const trashed = () => state.scan.tokens.filter(t => state.trash.has(t.address) && t.move === 'ok' && bucket(t)[0] === 'dead');
+async function burnPrice() {
+  const [q, have] = await Promise.all([P.buyRoute(1000n * E18), state.account ? read(A.PRGX, 'balanceOf(address)', state.account) : 0n]);
+  if (!q.out) throw new Error('No PRGX price right now');
+  return { per: q.out / 1000n, have }; // PRGX (in wei) that one PLS buys
+}
+const burnFor = (gas, per) => { const v = gas * state.scan.gasPrice * BigInt(Math.round(BURN_RATE * 100)) / 100n * per / E18; return (v / E18 + 1n) * E18; }; // whole PRGX, rounded up
+function drawClear() {
+  const s = state.scan, list = trashed(), able = s.tokens.filter(t => bucket(t)[0] === 'dead' && t.move === 'ok' && (t.route || t.bait)), odd = list.filter(t => !t.route && !t.bait).length, // odd: no price and nothing that marks it as junk
+    mine = state.account && state.account === s.owner;
+  if (!state.price) { state.price = { wait: true }; burnPrice().then(x => { state.price = x; }, e => { state.price = { err: plain(e) }; }).then(() => { if (!state.run && state.bin === 'dead') drawTicket(); }); }
+  const pr = state.price, gas = list.reduce((a, t) => a + t.moveGas, 0n), burn = pr.per && list.length ? burnFor(gas, pr.per) : 0n, short_ = mine && burn > pr.have ? burn - pr.have : 0n;
+  const net = (gas + 60000n + (short_ ? 330000n : 0n)) * s.gasPrice, buyPls = short_ ? short_ * E18 / pr.per * 105n / 100n + 1n : 0n;
+  const all = able.length && able.every(t => state.trash.has(t.address));
+  const kids = [el('h2', {}, list.length ? `${list.length} token${list.length > 1 ? 's' : ''} to clear out` : 'Pick tokens to clear out'),
+    el('p', {}, 'You burn a little PRGX, then each token goes to the PurgeX treasury. You get nothing back for them.')];
+  if (able.length) kids.push(el('button', { className: 'link', type: 'button', on: { click: () => { state.trash = new Set(all ? [] : able.map(t => t.address)); drawList(); drawTicket(); } } }, all ? 'Untick all' : `Tick ${able.length} known to be worthless`));
+  if (list.length) {
+    if (pr.err) kids.push(el('p', { className: 'hint bad' }, pr.err));
+    else kids.push(el('dl', { className: 'sums' }, [['PRGX to burn', pr.per ? amount(burn) + ' PRGX' : 'Checking…'], ...(mine && pr.per ? [['You have', amount(pr.have) + ' PRGX']] : []), ...(short_ ? [['Buy the rest with', amount(buyPls) + ' PLS']] : []), ['Network cost, about', amount(net) + ' PLS']].flatMap(([k, v], i) => [el('dt', {}, k), el('dd', { className: i ? '' : 'big' }, v)])));
+    if (odd) kids.push(el('p', { className: 'note' }, `${odd} of these ${odd > 1 ? 'have' : 'has'} no price we can find, which is not proof of being worthless. Make sure ${odd > 1 ? 'they are not receipts' : 'it is not a receipt'} for something you staked, lent or deposited.`));
+    kids.push(el('label', { className: 'opt' }, el('input', { type: 'checkbox', checked: state.sure, on: { change: e => { state.sure = e.target.checked; drawTicket(); } } }), 'I understand these tokens and the burned PRGX are gone for good'));
+  }
+  kids.push(!state.account ? el('button', { className: 'btn wide', type: 'button', on: { click: openWallets } }, 'Connect wallet to clear')
+    : !mine ? el('p', { className: 'note' }, `You are viewing ${short(s.owner)}, but ${short(state.account)} is connected. `, el('button', { className: 'link', type: 'button', on: { click: () => startScan(state.account) } }, 'Check the connected wallet'))
+    : el('button', { className: 'btn wide', type: 'button', disabled: !list.length || !burn || !state.sure, on: { click: () => clearOut(list) } }, burn ? `Burn ${amount(burn)} PRGX and clear ${list.length}` : 'Burn PRGX and clear'));
+  if (mine && list.length) kids.push(el('p', { className: 'hint' }, `Your wallet will ask you to sign ${list.length + 1 + (short_ ? 1 : 0)} times.`));
+  $('ticket').replaceChildren(...kids);
+}
+async function clearOut(list) {
+  const me = state.account;
+  state.run = { clear: true, steps: [], got: 0n, bought: 0n, sold: [], done: false, stop: false, burnt: 0n };
+  drawList(); drawRun();
+  try {
+    const { per, have } = await burnPrice(), gas = list.reduce((a, t) => a + t.moveGas, 0n), burn = burnFor(gas, per), need = burn > have ? burn - have : 0n;
+    const pay = need ? need * E18 / per * 105n / 100n + 1n : 0n, fees = (gas + 60000n + (need ? 330000n : 0n)) * state.scan.gasPrice * 12n / 10n;
+    if (await plsBal() < pay + fees) { mark(step('Check network fee'), 'bad', `You need about ${amount(pay + fees)} PLS in this wallet`); return; }
+    if (need) {
+      const s = step('Buy the PRGX you are short');
+      try {
+        const q = await P.buyRoute(pay); if (!q.router || q.out < need) throw new Error('The PRGX price moved. Try again');
+        mark(s, 'now', 'Confirm in your wallet');
+        const r = await send({ to: q.router, value: pay, data: call('swapExactETHForTokens(uint256,address[],address,uint256)', need, q.path, me, Math.floor(Date.now() / 1000) + 1200) });
+        mark(s, 'ok', `${amount(tokenTo(r.logs, A.PRGX, me))} PRGX for ${amount(pay)} PLS`, r.hash);
+      } catch (e) { failed(s, e); return; }
+    }
+    const b = step('Burn PRGX');
+    try { mark(b, 'now', 'Confirm in your wallet'); const r = await send({ to: A.PRGX, data: call('burn(uint256)', burn) }); state.run.burnt = burn; mark(b, 'ok', `${amount(burn)} PRGX destroyed`, r.hash); } catch (e) { failed(b, e); return; }
+    for (const t of list) {
+      if (state.run.stop) break;
+      const s = step(`Clear out ${t.symbol.slice(0, 24)}`);
+      try {
+        const bal = await read(t.address, 'balanceOf(address)', me); if (!bal) { mark(s, 'skip-step', 'Already gone'); continue; }
+        mark(s, 'now', 'Confirm in your wallet');
+        const r = await send({ to: t.address, data: P.moveData({ balance: bal }) });
+        if (await read(t.address, 'balanceOf(address)', me) >= bal) throw Object.assign(new Error('The token did not move'), { hash: r.hash });
+        state.run.sold.push(t.address); mark(s, 'ok', 'Sent to the treasury', r.hash);
+      } catch (e) { if (failed(s, e) === 'stop') break; }
+    }
+  } catch (e) { failed(step('Run stopped'), e); }
+  finally {
+    const gone = new Set(state.run.sold);
+    state.scan.tokens = state.scan.tokens.filter(t => !gone.has(t.address)); state.trash.clear(); state.sure = false; state.price = null;
+    state.run.done = true; draw();
+  }
+}
 function drawTicket() {
   if (state.run) return drawRun();
+  if (state.bin === 'dead') return drawClear();
   const list = chosen(), got = expected(list), box = $('ticket'), mine = state.account && state.account === state.scan.owner;
   const gas = list.reduce((s, t) => s + t.gas, 0n) + (state.get === 'PLS' ? 0n : BigInt({ COIN: 330000, PRGX: 330000, STAKE: 480000, BURN: 400000 }[state.get]) * state.scan.gasPrice);
   const coin = target(state.get).sym, buying = state.get !== 'PLS' && list.length > 0;
@@ -129,11 +200,13 @@ async function startScan(addr) {
   if (state.run && !state.run.done) return;
   const me = ++scanNo;
   location.hash = '#sort'; $('addr').value = addr;
-  Object.assign(state, { scan: null, run: null, bin: 'sell', buyFor: null, buy: null }); state.picked.clear();
+  Object.assign(state, { scan: null, run: null, bin: 'sell', buyFor: null, buy: null, price: null, sure: false }); state.picked.clear(); state.trash.clear();
   $('intro').classList.add('small'); draw(); $('bins').classList.add('busy');
   const stages = { find: n => n ? `Found ${n} tokens so far…` : 'Finding tokens…', read: n => `Reading ${n} balances from PulseChain…`, price: n => `Pricing ${n} tokens on four exchanges…`, test: n => `Running ${n} test sale${n === 1 ? '' : 's'}…` };
   try {
     const s = await P.scan(addr, (k, n) => { if (me === scanNo) say(stages[k](n)); });
+    if (me !== scanNo) return;
+    await P.moveTest(s.owner, s.tokens.filter(t => bucketDead(t)));
     if (me !== scanNo) return;
     state.scan = s; tick();
     say(`${s.tokens.length} tokens held. ${s.complete ? '' : 'The explorer did not send the full list, so some may be missing. '}${s.plsUsd ? '' : 'Dollar prices are unavailable.'}`, !s.complete);
@@ -282,14 +355,15 @@ async function sell(list) {
   }
 }
 function drawRun() {
-  const r = state.run, n = r.sold.length;
-  const kids = [el('h2', {}, !r.done ? 'Selling. Keep this page open' : n ? `${n} token${n > 1 ? 's' : ''} sold` : 'Nothing was sold')];
-  if (r.done && n) kids.push(el('dl', { className: 'sums' }, el('dt', {}, 'Sold for'), el('dd', { className: 'big' }, `${amount(r.got)} PLS`), r.bought ? [el('dt', {}, r.burned ? 'Burned' : r.staked ? 'Staked' : 'Bought'), el('dd', {}, `${amount(r.bought, target(r.get, r.coin).dec)} ${target(r.get, r.coin).sym}`)] : []));
+  const r = state.run, n = r.sold.length, c = r.clear;
+  const kids = [el('h2', {}, !r.done ? `${c ? 'Clearing out' : 'Selling'}. Keep this page open` : n ? `${n} token${n > 1 ? 's' : ''} ${c ? 'cleared out' : 'sold'}` : c ? 'Nothing was cleared out' : 'Nothing was sold')];
+  if (r.done && c && r.burnt) kids.push(el('dl', { className: 'sums' }, el('dt', {}, 'Burned'), el('dd', { className: 'big' }, `${amount(r.burnt)} PRGX`)));
+  if (r.done && n && !c) kids.push(el('dl', { className: 'sums' }, el('dt', {}, 'Sold for'), el('dd', { className: 'big' }, `${amount(r.got)} PLS`), r.bought ? [el('dt', {}, r.burned ? 'Burned' : r.staked ? 'Staked' : 'Bought'), el('dd', {}, `${amount(r.bought, target(r.get, r.coin).dec)} ${target(r.get, r.coin).sym}`)] : []));
   kids.push(el('ul', { className: 'steps', 'aria-live': 'polite' }, r.steps.map(s => el('li', { className: s.st }, el('i', { 'aria-hidden': 'true' }), el('div', {}, s.text, el('small', {}, s.sub, s.hash ? [' ', out(`${SCAN}/tx/${s.hash}`, 'View')] : null))))));
   if (!r.done) kids.push(el('button', { className: 'btn ghost wide', type: 'button', disabled: r.stop, on: { click: () => { r.stop = true; drawRun(); } } }, r.stop ? 'Stopping after this token' : 'Stop after this token'));
   else {
     kids.push(el('button', { className: 'btn wide', type: 'button', on: { click: () => startScan(state.account) } }, 'Check wallet again'));
-    if (n) { const what = `I just cleared ${n} junk token${n > 1 ? 's' : ''} out of my PulseChain wallet with PurgeX${r.burned ? ` and burned ${amount(r.bought)} PRGX` : ''}.`; kids.push(out(`https://x.com/intent/post?text=${encodeURIComponent(what)}&url=${encodeURIComponent('https://purgex.xyz')}`, 'Post about it on X')); }
+    if (n) { const what = `I just cleared ${n} junk token${n > 1 ? 's' : ''} out of my PulseChain wallet with PurgeX${r.burned || c ? ` and burned ${amount(c ? r.burnt : r.bought)} PRGX` : ''}.`; kids.push(out(`https://x.com/intent/post?text=${encodeURIComponent(what)}&url=${encodeURIComponent('https://purgex.xyz')}`, 'Post about it on X')); }
   }
   $('ticket').replaceChildren(...kids);
 }
@@ -485,7 +559,7 @@ $('add').addEventListener('submit', async e => {
   if (!isAddr(v)) return tell('A contract address is 0x followed by 40 letters and numbers.', true);
   if (state.scan.tokens.some(t => t.address === v)) return tell('That token is already sorted.');
   tell('Checking…');
-  try { const t = await P.scanOne(state.scan.owner, v); if (!t) return tell('This wallet holds none of that token.', true); state.scan.tokens.push(t); state.bin = bucket(t)[0]; draw(); tell(`${t.symbol} added to ${BINS[state.bin].name}.`); } catch (x) { tell(plain(x), true); }
+  try { const t = await P.scanOne(state.scan.owner, v); if (!t) return tell('This wallet holds none of that token.', true); if (bucketDead(t)) await P.moveTest(state.scan.owner, [t]); state.scan.tokens.push(t); state.bin = bucket(t)[0]; draw(); tell(`${t.symbol} added to ${BINS[state.bin].name}.`); } catch (x) { tell(plain(x), true); }
 });
 window.addEventListener('beforeunload', e => { if (state.run && !state.run.done) e.preventDefault(); });
 draw(); route(); P.project().then(j => { state.proj = state.proj || j; }).catch(() => {});
