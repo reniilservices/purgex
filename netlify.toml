@@ -1,4 +1,3 @@
-# The public site. For the setup page, make a second Netlify site with "Base directory" set to setup.
 [build]
   publish = "site"
 

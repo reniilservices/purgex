@@ -7,7 +7,7 @@ Checks a PulseChain wallet, tests which tokens can really be sold, and swaps the
 - `contracts/PurgeXZap.sol` joins a PRGX pool with one token.
 - `contracts/PurgeXRewards.sol` pays PRGX to people who stake a pool share, or PRGX itself.
 
-- `setup/` is a separate page for the owner: closes the old staking contract, deploys the new contracts, and runs treasury actions. It is **not** part of the public site. Put it on its own address.
+- `site/deploy/` is the owner's setup page, at purgex.xyz/deploy: closes the old staking contract, deploys the new contracts, and runs treasury actions. It is not linked from the site, and the contracts accept only their owners' wallets.
 
 **The contracts are not audited and not deployed.**
 
@@ -21,7 +21,7 @@ The settings are in `site/engine.js`, and the setup page writes them out for you
 
 To publish the source on the explorer, choose "Standard JSON input" with solc 0.8.24 and upload the file from `contracts/verify/`.
 
-After changing a contract or `site/engine.js`, run `npm run build:setup` to refresh `setup/`.
+After changing a contract, run `npm run build:setup` to refresh the code the setup page deploys.
 
 ## Tests
 

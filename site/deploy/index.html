@@ -5,25 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>PurgeX setup</title>
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="setup.css">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/deploy/setup.css">
 </head>
 <body>
 <header class="top">
-  <span class="mark"><img src="icon.svg" alt="" width="28" height="32">PurgeX setup</span>
+  <a class="mark" href="/"><img src="/icon.svg" alt="" width="28" height="32">PurgeX setup</a>
   <span id="role"></span>
   <button class="btn ghost" id="connect" type="button">Connect wallet</button>
 </header>
 <main id="main">
   <div class="page-head"><h1>Fix staking and launch the new contracts</h1>
-  <p>Work down the page. Each button sends one transaction, or an approval and then a transaction, and your wallet shows it before you sign. This page never asks for a private key or seed phrase.</p></div>
+  <p>For the PurgeX team. Only the wallets that own each contract can use its buttons. Work down the page. Each button sends one transaction, or an approval and then a transaction, and your wallet shows it before you sign. This page never asks for a private key or seed phrase.</p></div>
   <p class="status" id="msg" role="status" aria-live="polite" hidden></p>
   <div id="steps"></div>
 </main>
 <dialog id="wallets" aria-labelledby="wt"><h2 id="wt">Choose a wallet</h2><div id="wallet-list"></div><form method="dialog"><button class="btn ghost">Close</button></form></dialog>
-<script src="engine.js"></script>
-<script src="bytecode.js"></script>
-<script src="setup.js"></script>
+<script src="/engine.js"></script>
+<script src="/deploy/bytecode.js"></script>
+<script src="/deploy/setup.js"></script>
 </body>
 </html>
