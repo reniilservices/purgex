@@ -36,15 +36,26 @@ async function onChain(p) {
   await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x171' }] });
   if (BigInt(await p.request({ method: 'eth_chainId' })) !== 369n) throw new Error('Switch your wallet to PulseChain first');
 }
+const heard = new WeakSet();
+function openWallet() {
+  $('wt').textContent = 'Your wallet';
+  const off = () => { const p = st.provider; st.provider = null; st.me = null; st.sure = {}; if (p) Promise.resolve().then(() => p.request({ method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] })).catch(() => {}); say(''); load(); };
+  $('wallet-list').replaceChildren(el('p', { className: 'addr' }, st.me),
+    el('button', { className: 'wallet', type: 'button', disabled: st.busy, on: { click: () => { off(); openWallets(); } } }, 'Switch wallet'),
+    el('button', { className: 'wallet out', type: 'button', disabled: st.busy, on: { click: () => { off(); $('wallets').close(); } } }, 'Disconnect'),
+    ...(st.busy ? [el('p', { className: 'hint' }, 'A transaction is still going. You can disconnect once it finishes.')] : []));
+  $('wallets').showModal();
+}
 function openWallets() {
+  $('wt').textContent = 'Choose a wallet';
   const list = [...wallets.values()]; if (!list.length && window.ethereum) list.push({ info: { name: 'Browser wallet' }, provider: window.ethereum });
   $('wallet-list').replaceChildren(...(list.length ? list.map(x => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(x.provider) } }, x.info.name)) : [el('p', {}, 'No wallet found in this browser.')]));
-  $('wallets').showModal();
+  if (!$('wallets').open) $('wallets').showModal();
 }
 async function connect(p) {
   try {
     const [a] = await p.request({ method: 'eth_requestAccounts' }); await onChain(p);
-    if (st.provider !== p && p.on) p.on('accountsChanged', l => { st.me = l[0] ? l[0].toLowerCase() : null; st.sure = {}; load(); });
+    if (!heard.has(p) && p.on) { heard.add(p); p.on('accountsChanged', l => { if (st.provider !== p) return; st.me = l[0] ? l[0].toLowerCase() : null; st.sure = {}; load(); }); }
     st.provider = p; st.me = a.toLowerCase(); $('wallets').close(); say(''); await load();
   } catch (e) { $('wallet-list').append(el('p', { className: 'hint bad' }, plain(e))); }
 }
@@ -242,7 +253,7 @@ function draw() {
     step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && st.chk.stake && st.chk.stake.ok, p('None of these has been audited. Start with small amounts. The first two are the ones to do now.'), p('Hold off on pool rewards until all the large PRGX holdings are settled. They invite people to add money that a big sale could take.', 'note'), KINDS.map(deployRow), newPool()),
     treasuryStep(), lastStep());
 }
-$('connect').addEventListener('click', openWallets);
+$('connect').addEventListener('click', () => st.me ? openWallet() : openWallets());
 draw(); load();
 window.PXSetup = { st, load, saved };
 })();

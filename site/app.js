@@ -222,7 +222,25 @@ function tick() { state.picked.clear(); state.scan.tokens.forEach(t => { const b
 const wallets = new Map();
 window.addEventListener('eip6963:announceProvider', e => { wallets.set(e.detail.info.uuid, e.detail); });
 window.dispatchEvent(new Event('eip6963:requestProvider'));
+const heard = new WeakSet(); // wallets whose account changes we already listen to
+function openWallet() {
+  const a = state.account, busy = (tx && !tx.end) || (state.run && !state.run.done), copy = el('button', { className: 'wallet', type: 'button', on: { click: async () => { try { await navigator.clipboard.writeText(a); copy.textContent = 'Copied'; } catch { copy.textContent = 'Select the address above to copy it'; } } } }, 'Copy address');
+  $('wallets-title').textContent = 'Your wallet';
+  $('wallet-list').replaceChildren(el('p', { className: 'addr' }, a), copy,
+    el('button', { className: 'wallet', type: 'button', on: { click: () => { $('wallets').close(); location.hash = '#sort'; startScan(a); } }, disabled: busy }, 'Check this wallet for junk'),
+    el('a', { className: 'wallet', href: `${SCAN}/address/${a}`, target: '_blank', rel: 'noopener' }, 'View on the explorer'),
+    el('button', { className: 'wallet', type: 'button', disabled: busy, on: { click: () => { disconnect(); openWallets(); } } }, 'Switch wallet'),
+    el('button', { className: 'wallet out', type: 'button', disabled: busy, on: { click: () => { disconnect(); $('wallets').close(); } } }, 'Disconnect'),
+    ...(busy ? [el('p', { className: 'hint' }, 'A transaction is still going. You can disconnect once it finishes.')] : []));
+  if (!$('wallets').open) $('wallets').showModal();
+}
+function disconnect() {
+  const p = state.provider; state.provider = null; state.account = null;
+  if (p) Promise.resolve().then(() => p.request({ method: 'wallet_revokePermissions', params: [{ eth_accounts: {} }] })).catch(() => {}); // wallets that support it forget this site too
+  stakeMsg = null; pl.msg = null; sw.msg = null; sw.bal = {}; state.proj = null; accountChanged();
+}
 function openWallets() {
+  $('wallets-title').textContent = 'Choose a wallet';
   const list = [...wallets.values()];
   if (!list.length && window.ethereum) list.push({ info: { name: 'Browser wallet' }, provider: window.ethereum });
   $('wallet-list').replaceChildren(...(list.length ? list.map(w => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(w.provider) } }, w.info.icon && /^data:image\//.test(w.info.icon) ? el('img', { src: w.info.icon, alt: '' }) : null, w.info.name))
@@ -242,7 +260,7 @@ async function connect(p) {
   try {
     const [a] = await p.request({ method: 'eth_requestAccounts' });
     await onChain(p);
-    if (state.provider !== p && p.on) p.on('accountsChanged', l => { state.account = l[0] ? l[0].toLowerCase() : null; if (state.provider === p) accountChanged(); });
+    if (!heard.has(p) && p.on) { heard.add(p); p.on('accountsChanged', l => { if (state.provider !== p) return; state.account = l[0] ? l[0].toLowerCase() : null; accountChanged(); }); }
     state.provider = p; state.account = a.toLowerCase(); $('wallets').close(); accountChanged();
   } catch (e) { $('wallet-list').append(el('p', { className: 'hint bad' }, rejected(e) ? 'Connection cancelled.' : plain(e))); }
 }
@@ -737,7 +755,7 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 $('tx-close').addEventListener('click', () => $('tx').close());
-$('connect').addEventListener('click', () => { if (!state.account) return openWallets(); location.hash = '#sort'; startScan(state.account); });
+$('connect').addEventListener('click', () => state.account ? openWallet() : openWallets());
 $('look').addEventListener('submit', e => { e.preventDefault(); const v = $('addr').value.trim(), ok = isAddr(v); $('look-msg').classList.toggle('bad', !ok); $('look-msg').textContent = ok ? 'Checking is read-only. Nothing is approved or sold until you sign it.' : 'A wallet address is 0x followed by 40 letters and numbers.'; if (ok) startScan(v.toLowerCase()); });
 $('limit').addEventListener('change', e => { state.limit = +e.target.value; if (state.scan && !(state.run && !state.run.done)) { tick(); draw(); } });
 $('add').addEventListener('submit', async e => {
