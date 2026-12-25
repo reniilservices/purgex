@@ -366,8 +366,21 @@ const POOLS = [
   { id: 'PRVX', pair: '0xcba79d47e11e35a258f26ae1fe912a0809670ee2', coin: addrOf('PRVX'), dec: 18, farm: null },
   { id: 'USDC', pair: '0x650a681ce97fab9daa53756bb2f1de287e8427a1', coin: addrOf('USDC'), dec: 6, farm: null },
   { id: 'WETH', pair: '0xaa93499ad88557cc774afe57d65fac63e8e23247', coin: addrOf('WETH'), dec: 18, farm: null },
+  { id: 'pDAI', pair: null, coin: A.PDAI, dec: 18, farm: null }, // found on PulseX once someone has created it
 ];
+// Fill in pools that did not exist when this file was written. Returns the ones that can be used now.
+async function livePools() {
+  const missing = POOLS.filter(p => !p.pair);
+  if (missing.length) {
+    const r = await multi(missing.map(p => [ROUTERS[1].factory, call('getPair(address,address)', A.PRGX, p.coin)]));
+    const found = missing.map((p, i) => [p, r[i].ok && asAddr(r[i].data)]).filter(([, a]) => a && BigInt(a));
+    const s = await multi(found.map(([, a]) => [a, call('totalSupply()')]));
+    found.forEach(([p, a], i) => { if (s[i].ok && num(s[i].data) > 0n) p.pair = a; });
+  }
+  return POOLS.filter(p => p.pair);
+}
 async function pools(user) {
+  const POOLS = await livePools();
   const u = user || A.DEAD, per = 7;
   const [r, pls, prices, plsHeld] = await Promise.all([
     multi(POOLS.flatMap(p => [[p.pair, call('getReserves()')], [p.pair, call('totalSupply()')], [p.pair, call('token0()')], [p.pair, call('balanceOf(address)', u)], [p.coin, call('balanceOf(address)', u)], [A.PRGX, call('balanceOf(address)', u)], [p.pair, call('allowance(address,address)', u, V2)]])),
@@ -404,5 +417,5 @@ async function zapQuote(p, pay, amount) {
   return { share, loss: fair > 0 ? Math.max(0, 1 - Number(share) / fair) : 0 };
 }
 
-root.PX = { STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+root.PX = { livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

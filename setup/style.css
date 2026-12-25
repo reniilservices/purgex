@@ -129,7 +129,7 @@ button.bin:hover svg { transform: scale(1.04); }
 .stack { display: grid; gap: 24px; }
 .stake-grid form { display: grid; gap: 8px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
-.pool-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 22px 0; }
+.pool-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 22px 0; }
 .pool-tab { font: inherit; color: #fff; text-align: left; background: var(--lift); border: 3px solid var(--line); border-radius: 6px; padding: 14px 16px; cursor: pointer; display: grid; align-content: start; }
 .pool-tab b { font-weight: 800; font-size: 1.12rem; }
 .pool-tab span { color: var(--haze); font-size: .95rem; }

@@ -118,13 +118,14 @@ async function check(kind, addr) {
   if (!same(asAddr(r[0].data), imm[0]) || !same(asAddr(r[1].data), imm[1])) return { ok: false, why: 'It points at the wrong tokens' };
   return { ok: true, owner: asAddr(r[2].data), rate: num(r[3].data), finish: Number(num(r[4].data)), staked: num(r[5].data) };
 }
-const KINDS = ['zap', 'stake', ...P.POOLS.map(p => p.id)];
+let KINDS = ['zap', 'stake'];
 const addrFor = k => k === 'zap' ? saved.zap : k === 'stake' ? saved.stake : saved.farms[k] || '';
 const setAddr = (k, a) => { if (k === 'zap') saved.zap = a; else if (k === 'stake') saved.stake = a; else saved.farms[k] = a; save(); };
 async function load() {
   $('connect').textContent = st.me ? st.me.slice(0, 6) + '…' + st.me.slice(-4) : 'Connect wallet';
   try {
-    await Promise.all([loadOld(), loadTreasury(), (async () => { st.bal = st.me ? await read(A.PRGX, 'balanceOf(address)', st.me) : 0n; })(), ...KINDS.map(async k => { st.chk[k] = addrFor(k) ? await check(k, addrFor(k)) : null; })]);
+    KINDS = ['zap', 'stake', ...(await P.livePools()).map(p => p.id)];
+    await Promise.all([loadNew(), loadOld(), loadTreasury(), (async () => { st.bal = st.me ? await read(A.PRGX, 'balanceOf(address)', st.me) : 0n; })(), ...KINDS.map(async k => { st.chk[k] = addrFor(k) ? await check(k, addrFor(k)) : null; })]);
   } catch (e) { say(plain(e) + '. Reload the page to try again.', true); }
   draw();
 }
@@ -178,6 +179,32 @@ function describe(x) {
   return ['Another action on ', link(x.to)];
 }
 function submitData(to, data) { const d = data.slice(2); return P.sel('submitTransaction(address,uint256,bytes)') + w(to) + w(0) + w(96) + w(d.length / 2) + d.padEnd(Math.ceil(d.length / 64) * 64, '0'); }
+// The new pool must open at the price PRGX already trades at, or bots take the difference.
+const NEW = P.POOLS.find(x => x.id === 'pDAI');
+async function loadNew() {
+  if (NEW.pair) { st.fresh = null; return; }
+  const [q] = await P.bestRoutes([{ from: NEW.coin, to: A.WPLS, amt: 100n * E18 }]);
+  const [a, b, c] = await P.multi([[A.PRGX, call('balanceOf(address)', A.POOL)], [A.WPLS, call('balanceOf(address)', A.POOL)], [NEW.coin, call('balanceOf(address)', st.me || ZERO)]]);
+  if (!q.out || !a.ok || !b.ok || !c.ok) { st.fresh = { err: true }; return; }
+  st.fresh = { per: q.out * num(a.data) / num(b.data) / 100n, bal: num(c.data) }; // PRGX (in wei) that one pDAI is worth
+}
+function newPool() {
+  const f = st.fresh, title = 'Start a PRGX + pDAI pool';
+  if (!f) return task(title, p(['The pool is open: ', link(NEW.pair), '. The site shows it by itself.'], 'ok'));
+  if (f.err) return task(title, p('The current price could not be read. Reload the page to try again.', 'no'));
+  const make = () => run('Creating the pool', async () => {
+    const d = parse(st.form.newD); if (!d) throw new Error('Enter how much pDAI to put in');
+    await loadNew(); if (!st.fresh || st.fresh.err) throw new Error('The pool or its price changed. Check the page again'); // price it again right before sending
+    const g = d * st.fresh.per / E18; if (d > st.fresh.bal) throw new Error(`This wallet has ${fmt(st.fresh.bal)} pDAI`); if (g > st.bal) throw new Error(`That needs ${fmt(g)} PRGX and this wallet has ${fmt(st.bal)}`);
+    await approve(A.PRGX, P.V2, g); await approve(NEW.coin, P.V2, d);
+    await send({ to: P.V2, data: call('addLiquidity(address,address,uint256,uint256,uint256,uint256,address,uint256)', A.PRGX, NEW.coin, g, d, g * 99n / 100n, d * 99n / 100n, st.me, Math.floor(Date.now() / 1000) + 1200) });
+    st.form.newD = ''; return 'The PRGX + pDAI pool is open. Your share is in this wallet and is not locked.';
+  });
+  const out = el('p', {}), show = () => { const d = parse(st.form.newD || ''); out.textContent = d ? `Goes in with ${fmt(d * f.per / E18)} PRGX.` : `1 pDAI goes in with about ${fmt(f.per)} PRGX.`; };
+  const box = input('newD', 'pDAI to put in', '1000'); box.querySelector('input').addEventListener('input', show); show();
+  return task(title, [p('Opens the pool on PulseX V2 at today’s PRGX price. Both coins come from the connected wallet, which gets the pool share.'), out, st.me ? p(`This wallet has ${fmt(f.bal)} pDAI and ${fmt(st.bal)} PRGX.`) : null], null,
+    el('div', { className: 'fields' }, box, sure('pool', 'I understand anyone can sell PRGX into it and take the pDAI'), button('Create pool', make, !st.me || !st.sure.pool)));
+}
 function treasuryStep() {
   const t = st.tre, f = st.form, tested = t.txs.some(x => x.done), T = A.TREASURY, off = !t.isSigner;
   const propose = () => run('Proposing', async () => {
@@ -206,7 +233,7 @@ function draw() {
   if (!st.old || !st.tre) { $('steps').replaceChildren(el('p', {}, 'Reading the contracts…')); return; }
   $('role').textContent = !st.me ? '' : [same(st.old.owner, st.me) && 'Staking owner', st.tre.isSigner && 'Treasury signer'].filter(Boolean).join(', ') || 'No special role';
   $('steps').replaceChildren(oldStep(),
-    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && st.chk.stake && st.chk.stake.ok, p('None of these has been audited. Start with small amounts. The first two are the ones to do now.'), p('Hold off on pool rewards until all the large PRGX holdings are settled. They invite people to add money that a big sale could take.', 'note'), KINDS.map(deployRow)),
+    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && st.chk.stake && st.chk.stake.ok, p('None of these has been audited. Start with small amounts. The first two are the ones to do now.'), p('Hold off on pool rewards until all the large PRGX holdings are settled. They invite people to add money that a big sale could take.', 'note'), KINDS.map(deployRow), newPool()),
     treasuryStep(), lastStep());
 }
 $('connect').addEventListener('click', openWallets);
