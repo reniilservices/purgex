@@ -384,6 +384,7 @@ async function project(user) {
 const V2 = ROUTERS[1].router;
 const POOLS = [
   { id: 'PLS', pair: A.POOL, coin: A.WPLS, dec: 18, farm: null },
+  { id: 'PCOCK', pair: '0xc427f831ff7f8580e9a3e25c750dc9a865c717e5', coin: A.PCOCK, dec: 18, farm: null },
   { id: 'PRVX', pair: '0xcba79d47e11e35a258f26ae1fe912a0809670ee2', coin: addrOf('PRVX'), dec: 18, farm: null },
   { id: 'USDC', pair: '0x650a681ce97fab9daa53756bb2f1de287e8427a1', coin: addrOf('USDC'), dec: 6, farm: null },
   { id: 'WETH', pair: '0xaa93499ad88557cc774afe57d65fac63e8e23247', coin: addrOf('WETH'), dec: 18, farm: null },
@@ -441,7 +442,6 @@ async function zapQuote(p, pay, amount) {
 /* ---------- stats page ---------- */
 const RESERVE = '0x122b1272ce5b9a7d78ed6cb5ac2a7f86a8143f76'; // time lock holding 99M PRGX
 const OTHER_POOLS = [ // trade PRGX, but are not offered on the Pools page
-  { id: 'PCOCK', pair: '0xc427f831ff7f8580e9a3e25c750dc9a865c717e5', coin: A.PCOCK },
   { id: 'WBTC', pair: '0x47437aba8d6da40456a412014fa1e16041d8720d', coin: addrOf('WBTC') },
   { id: 'SHDW', pair: '0xfccd80f87dc4aa0d8a267d969d2dd74e6ae80654', coin: '0xa018bf1e0fe8126c31200ed246352e8fd8aad173' },
 ];
