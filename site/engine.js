@@ -428,5 +428,31 @@ async function zapQuote(p, pay, amount) {
   return { share, loss: fair > 0 ? Math.max(0, 1 - Number(share) / fair) : 0 };
 }
 
-root.PX = { moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+/* ---------- stats page ---------- */
+const RESERVE = '0x122b1272ce5b9a7d78ed6cb5ac2a7f86a8143f76'; // time lock holding 99M PRGX
+const OTHER_POOLS = [ // trade PRGX, but are not offered on the Pools page
+  { id: 'PCOCK', pair: '0xc427f831ff7f8580e9a3e25c750dc9a865c717e5', coin: A.PCOCK },
+  { id: 'WBTC', pair: '0x47437aba8d6da40456a412014fa1e16041d8720d', coin: addrOf('WBTC') },
+  { id: 'SHDW', pair: '0xfccd80f87dc4aa0d8a267d969d2dd74e6ae80654', coin: '0xa018bf1e0fe8126c31200ed246352e8fd8aad173' },
+];
+async function stats() {
+  const all = [...await livePools(), ...OTHER_POOLS], bal = a => [A.PRGX, call('balanceOf(address)', a)];
+  const [r, coins, usd] = await Promise.all([multi([[A.PRGX, call('totalSupply()')], bal(A.TREASURY), bal(RESERVE), bal(A.STAKING), bal(STAKE || A.DEAD), bal(A.DEAD), ...all.map(p => bal(p.pair))]), multi(all.map(p => [p.coin, call('balanceOf(address)', p.pair)])), plsUsd()]);
+  if ([...r, ...coins].some(x => !x.ok)) throw new Offline('PulseChain is not answering');
+  const v = r.map(x => num(x.data)), sides = coins.map(x => num(x.data)), dead = v[5], pools = v.slice(6);
+  // What each pool's other coin would fetch in PLS.
+  const q = await bestRoutes(all.map((p, i) => ({ from: p.coin === A.WPLS ? addrOf('DAI') : p.coin, to: A.WPLS, amt: sides[i] / 50n || 1n })));
+  const size = all.map((p, i) => ({ id: p.id === 'PLS' ? 'PLS' : p.id, prgx: pools[i], pls: p.coin === A.WPLS ? Number(sides[i]) / 1e18 : Number(q[i].out) / 1e18 * Number(sides[i]) / Number(sides[i] / 50n || 1n) }));
+  const supply = v[0], staking = v[3] + (STAKE ? v[4] : 0n), inPools = pools.reduce((a, b) => a + b, 0n);
+  return { supply, burned: 10n ** 27n - supply + dead, inPools, treasury: v[1], reserve: v[2], staking, wallets: supply - inPools - v[1] - v[2] - staking - dead, pools: size.map(p => ({ ...p, usd: usd === null ? null : p.pls * usd * 2 })), usd };
+}
+const holders = async () => { const j = await getJson(`${EXPLORER_API}/v2/tokens/${A.PRGX}`); return j && j.holders ? +j.holders : null; };
+// Daily [time, USD price of one PRGX, USD traded] in the main pool, oldest first. From GeckoTerminal.
+async function history() {
+  const j = await getJson(`https://api.geckoterminal.com/api/v2/networks/pulsechain/pools/${A.POOL}/ohlcv/day?limit=365&currency=usd&token=${A.PRGX}`);
+  const l = j && j.data && j.data.attributes && j.data.attributes.ohlcv_list; if (!l || !l.length) throw new Offline('Price history is not available right now');
+  return l.map(x => ({ t: x[0] * 1000, price: x[4], volume: x[5] })).sort((a, b) => a.t - b.t);
+}
+
+root.PX = { stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

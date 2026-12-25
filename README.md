@@ -3,6 +3,7 @@
 Checks a PulseChain wallet, tests which tokens can really be sold, and swaps the clutter for PLS, PRGX or another coin.
 
 - `site/` is the whole website. Plain HTML, CSS and JavaScript, no build step. Netlify publishes this folder.
+  Price history on the Stats page comes from GeckoTerminal; everything else is read from PulseChain.
 - `contracts/PurgeXZap.sol` joins a PRGX pool with one token.
 - `contracts/PurgeXRewards.sol` pays PRGX to people who stake a pool share, or PRGX itself.
 

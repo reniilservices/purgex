@@ -520,6 +520,74 @@ function drawPools() {
   box.replaceChildren(el('p', { className: 'note' }, `You can get back less than you put in, and fees or rewards may not make up for it. When people sell PRGX, the pool hands them ${p.id} and leaves you with more PRGX. A few wallets hold most PRGX, and not all of it is locked, so a large sale is possible at any time.`), cards, el('div', { className: 'stake-grid' }, left, right));
 }
 
+/* ---------- stats ---------- */
+const sv = (tag, at = {}, ...kids) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in at) n.setAttribute(k, at[k]); n.append(...kids); return n; };
+const day = t => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const cents = v => v === 0 ? '$0' : '$' + (v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toFixed(3));
+const niceTop = m => { const p = 10 ** Math.floor(Math.log10(m || 1)); return [1, 1.5, 2, 3, 4, 5, 8, 10].map(x => x * p).find(x => x >= m); };
+const table = (head, rows) => el('details', { className: 'data' }, el('summary', {}, 'Show the numbers'), el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, head.map(x => el('th', { scope: 'col' }, x)))), el('tbody', {}, rows.map(r => el('tr', {}, r.map(x => el('td', {}, x))))))));
+// One plot for both time charts: kind 'line' or 'columns'. pts: [{x label, v, tip}]
+function plot(kind, pts, label) {
+  const box = el('div', { className: 'plot' }), tip = el('div', { className: 'tip', hidden: true });
+  const paint = () => {
+    const W = Math.max(280, box.clientWidth || 600), H = 230, L = 52, R = 10, T = 12, B = 26, top = niceTop(Math.max(...pts.map(p => p.v)) || 1), iw = W - L - R, ih = H - T - B, n = pts.length;
+    const X = i => kind === 'line' ? L + (n > 1 ? iw * i / (n - 1) : iw / 2) : L + iw * (i + .5) / n, Y = v => T + ih * (1 - v / top);
+    const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': label, tabindex: 0 });
+    for (let k = 0; k <= 4; k += 2) { const v = top * k / 4; svg.append(sv('line', { class: k ? 'grid' : 'axis', x1: L, x2: W - R, y1: Y(v), y2: Y(v) }), sv('text', { x: L - 8, y: Y(v) + 4, 'text-anchor': 'end' }, cents(v))); }
+    const every = Math.max(1, Math.ceil(n / Math.floor(iw / 90)));
+    pts.forEach((p, i) => { if (i % every === 0 && X(i) < W - R - 24) svg.append(sv('text', { x: X(i), y: H - 6, 'text-anchor': i ? 'middle' : 'start' }, p.x)); });
+    let hot;
+    if (kind === 'line') {
+      svg.append(sv('path', { class: 'line', d: pts.map((p, i) => `${i ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(p.v).toFixed(1)}`).join('') }), sv('circle', { class: 'dot', r: 4.5, cx: X(n - 1), cy: Y(pts[n - 1].v) }));
+      const cross = sv('line', { class: 'cross', y1: T, y2: T + ih }), d = sv('circle', { class: 'dot', r: 5 }); cross.style.display = d.style.display = 'none'; svg.append(cross, d);
+      hot = i => { const s = i < 0 ? 'none' : ''; cross.style.display = d.style.display = s; if (i >= 0) { cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i)); d.setAttribute('cx', X(i)); d.setAttribute('cy', Y(pts[i].v)); } };
+    } else {
+      const bw = Math.max(2, Math.min(24, iw / n - 2)), bars = pts.map((p, i) => { const h = Math.max(p.v > 0 ? 1.5 : 0, ih * p.v / top), r = Math.min(4, bw / 2, h), x = X(i) - bw / 2, y = T + ih - h; return sv('path', { class: 'col', d: `M${x} ${T + ih}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + bw - r}Q${x + bw} ${y} ${x + bw} ${y + r}V${T + ih}Z` }); });
+      svg.append(...bars); hot = i => bars.forEach((b, k) => b.classList.toggle('dim', i >= 0 && k !== i));
+    }
+    let at = -1;
+    const show = i => { at = i; hot(i); tip.hidden = i < 0; if (i < 0) return; tip.replaceChildren(el('b', {}, pts[i].big), el('span', {}, pts[i].tip)); const x = X(i); tip.style.left = Math.min(Math.max(x, 70), W - 70) + 'px'; tip.style.top = Math.max(Y(pts[i].v) - 12, 46) + 'px'; };
+    svg.addEventListener('pointermove', e => { const x = (e.clientX - svg.getBoundingClientRect().left) * W / svg.getBoundingClientRect().width; const i = kind === 'line' ? Math.round((x - L) / iw * (n - 1)) : Math.floor((x - L) / iw * n); show(Math.min(n - 1, Math.max(0, i))); });
+    svg.addEventListener('pointerleave', () => show(-1)); svg.addEventListener('blur', () => show(-1));
+    svg.addEventListener('keydown', e => { const s = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (s) { e.preventDefault(); show(Math.min(n - 1, Math.max(0, (at < 0 ? n : at) + s))); } });
+    box.replaceChildren(svg, tip);
+  };
+  box.paint = paint; return box;
+}
+function hbars(rows, label) {
+  const max = Math.max(...rows.map(r => r.v), 1e-12);
+  return el('div', { className: 'hbars', role: 'list', 'aria-label': label }, rows.map(r => { const f = el('i'); f.style.width = Math.max(r.v / max * 100, r.v > 0 ? .6 : 0) + '%'; return el('div', { className: 'hbar', role: 'listitem' }, el('span', {}, r.name), el('span', { className: 'track' }, f), el('b', {}, r.text), el('small', {}, r.sub)); }));
+}
+let statsNo = 0, plots = [], histDays = 90;
+new ResizeObserver(() => plots.forEach(p => p.isConnected && p.paint())).observe($('stats-body'));
+const card = (title, sub, ...kids) => el('section', { className: 'panel chart' }, el('div', {}, el('h2', {}, title), sub ? el('p', { className: 'hint' }, sub) : null), ...kids);
+function drawHistory(h) {
+  const cut = histDays ? h.filter(x => x.t >= h[h.length - 1].t - histDays * 864e5) : h;
+  const line = plot('line', cut.map(x => ({ x: day(x.t), v: x.price * 1e6, big: cents(x.price * 1e6), tip: day(x.t) })), 'Price of one million PRGX by day');
+  const weeks = new Map(); for (const x of h) { const d = new Date(x.t), m = x.t - ((d.getUTCDay() + 6) % 7) * 864e5; weeks.set(m, (weeks.get(m) || 0) + x.volume); }
+  const wk = []; for (let t = Math.min(...weeks.keys()); t <= Math.max(...weeks.keys()); t += 7 * 864e5) wk.push([t, weeks.get(t) || 0]);
+  const cols = plot('columns', wk.map(([t, v]) => ({ x: day(t), v, big: cents(v), tip: 'Week of ' + day(t) })), 'Dollars traded each week in the main pool');
+  plots = [line, cols];
+  const pick = el('div', { className: 'row', role: 'group', 'aria-label': 'Time shown' }, [[30, '30 days'], [90, '90 days'], [0, 'All']].map(([d, t]) => el('button', { type: 'button', className: 'btn ghost pick', 'aria-pressed': String(histDays === d), on: { click: () => { histDays = d; $('hist').replaceChildren(...drawHistory(h)); plots.forEach(p => p.paint()); } } }, t)));
+  return [card('Price of 1 million PRGX', 'US dollars, end of each day, in the main PRGX and PLS pool.', pick, line, table(['Day', 'Price of 1M PRGX'], cut.map(x => [day(x.t), cents(x.price * 1e6)]).reverse())),
+    card('Traded each week', 'US dollars, main pool only.', cols, table(['Week of', 'Traded'], wk.map(([t, v]) => [day(t), cents(v)]).reverse()))];
+}
+async function loadStats() {
+  const no = ++statsNo, box = $('stats-body');
+  if (!box.childElementCount) box.replaceChildren(el('p', {}, 'Reading the numbers…'));
+  const [s, hold, hist] = await Promise.all([P.stats().catch(e => ({ err: plain(e) })), P.holders(), P.history().catch(e => ({ err: plain(e) }))]);
+  if (no !== statsNo) return;
+  if (s.err) { box.replaceChildren(el('p', { className: 'hint bad' }, s.err), el('button', { className: 'btn ghost', type: 'button', on: { click: loadStats } }, 'Try again')); return; }
+  const n = v => Number(v) / 1e18, pct = v => { const x = n(v) / n(s.supply) * 100; return x > 0 && x < .1 ? 'under 0.1%' : x.toFixed(1) + '%'; }, main = s.pools.find(p => p.id === 'PLS'), price = s.usd && main ? main.pls * s.usd / n(main.prgx) * 1e6 : null, total = s.usd ? s.pools.reduce((a, p) => a + p.usd, 0) : null;
+  const tile = (k, v, d) => el('div', { className: 'tile' }, el('dt', {}, k), el('dd', {}, v), d ? el('small', {}, d) : null);
+  const where = [['In trading pools', s.inPools], ['Treasury', s.treasury], ['Locked until 31 March 2027', s.reserve], ['Staking contract', s.staking], ['Everyone’s wallets', s.wallets]].map(([name, v]) => ({ name, v: n(v), text: amount(v), sub: pct(v) })).sort((a, b) => b.v - a.v);
+  const pools = [...s.pools].sort((a, b) => b.pls - a.pls).map(p => ({ name: 'PRGX + ' + p.id, v: p.pls, text: p.usd === null ? amount(BigInt(Math.round(p.pls)) * E18) + ' PLS' : money(p.usd), sub: amount(p.prgx) + ' PRGX' }));
+  box.replaceChildren(el('dl', { className: 'tiles' }, tile('Price of 1M PRGX', price === null ? 'No price' : cents(price)), tile('In all pools', total === null ? 'No price' : money(total), 'Both coins together'), tile('PRGX burned', s.burned > 0n ? amount(s.burned) : 'None yet', s.burned > 0n ? 'Gone for good' : 'Clearing out junk burns PRGX'), tile('Wallets holding PRGX', hold === null ? 'Unknown' : hold.toLocaleString('en'))),
+    el('div', { id: 'hist', className: 'charts' }, hist.err ? card('Price of 1 million PRGX', '', el('p', {}, hist.err + '. Everything else on this page is live.'), el('button', { className: 'btn ghost', type: 'button', on: { click: loadStats } }, 'Try again')) : drawHistory(hist)),
+    el('div', { className: 'charts' }, card('Where all the PRGX is', `${amount(s.supply)} exist. No more can be made.`, hbars(where, 'Where all the PRGX is')), card('Size of each pool', 'What both coins in the pool are worth today.', hbars(pools, 'Size of each pool'))));
+  if (hist.err) plots = []; plots.forEach(p => p.paint());
+}
+
 /* ---------- proof ---------- */
 const LOCKS = [['Main PRGX/WPLS liquidity', '0xEA001C2F1B701b84C3108604741DC126DE0ed937', '5 April 2028'], ['PRGX/ProveX liquidity, team share', '0x4d08E750B7cBF62419e48ceF6e3bC3B78Dc5c7e2', '6 April 2028'], ['PRGX/USDC liquidity', '0x546e95a8B08813BebC665146d92B617DB02A97F8', '6 April 2028'], ['PRGX/WETH liquidity', '0x608aD4fC5067F23dca05ebf01943471EbEDC2f79', '6 April 2028'], ['PRGX/WBTC liquidity', '0x98Fb3106f836Ba5c0F1a8fA4B9Aea61e4893975f', '6 April 2028'], ['99M PRGX reserve', '0x122b1272ce5b9a7d78Ed6Cb5aC2a7F86A8143F76', '31 March 2027']];
 async function loadProof() {
@@ -543,12 +611,12 @@ async function loadProof() {
 }
 
 /* ---------- pages ---------- */
-const current = () => ['stake', 'pools', 'proof'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'sort';
+const current = () => { const h = location.hash.slice(1); return h === 'proof' ? 'stats' : ['stake', 'pools', 'stats'].includes(h) ? h : 'sort'; }; // #proof: the page's old address
 function route() {
   const p = current();
   document.querySelectorAll('[data-page]').forEach(s => { s.hidden = s.dataset.page !== p; });
   document.querySelectorAll('[data-nav]').forEach(a => a.dataset.nav === p ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
-  if (p === 'stake') loadStake(); if (p === 'pools') loadPools(); if (p === 'proof') loadProof();
+  if (p === 'stake') loadStake(); if (p === 'pools') loadPools(); if (p === 'stats') { loadStats(); loadProof(); }
 }
 window.addEventListener('hashchange', route);
 $('connect').addEventListener('click', () => { if (!state.account) return openWallets(); location.hash = '#sort'; startScan(state.account); });
