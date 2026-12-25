@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PurgeX: clear the junk out of your PulseChain wallet</title>
+<meta name="description" content="PurgeX checks every token in your PulseChain wallet, tests which ones can really be sold, and swaps the clutter for PLS, PRGX or another coin.">
+<meta property="og:title" content="PurgeX: clear the junk out of your PulseChain wallet">
+<meta property="og:description" content="See which tokens can be sold, which are traps, and which to keep. Then clear the clutter.">
+<meta name="theme-color" content="#210b4f">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="mark" href="#sort"><img src="icon.svg" alt="" width="28" height="32">PurgeX</a>
+  <nav aria-label="Main">
+    <a href="#sort" data-nav="sort">Sort</a>
+    <a href="#stake" data-nav="stake">Stake</a>
+    <a href="#pools" data-nav="pools">Pools</a>
+    <a href="#proof" data-nav="proof">Proof</a>
+  </nav>
+  <button class="btn ghost" id="connect" type="button">Connect wallet</button>
+</header>
+
+<main id="main">
+  <section data-page="sort">
+    <div class="intro" id="intro">
+      <h1>Clear the junk out of your PulseChain wallet</h1>
+      <div class="intro-side">
+        <p>PurgeX checks every token in your PulseChain wallet and tests which ones can really be sold. You choose what goes, and get PLS, PRGX or another coin back.</p>
+        <form id="look" novalidate>
+          <label for="addr">Wallet address</label>
+          <div class="field"><input id="addr" name="addr" autocomplete="off" spellcheck="false" placeholder="0x…"><button class="btn" type="submit">Check wallet</button></div>
+          <p class="hint" id="look-msg">Checking is read-only. Nothing is approved or sold until you sign it.</p>
+        </form>
+      </div>
+    </div>
+
+    <div class="status" id="status" role="status" aria-live="polite" hidden></div>
+
+    <div class="rail">
+      <svg class="beat wide" viewBox="0 0 1132 120" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="0" x2="1132" y1="0" y2="0"><stop offset="0" stop-color="#ff1f9c"/><stop offset=".38" stop-color="#ff5b45"/><stop offset=".62" stop-color="#8b5cff"/><stop offset="1" stop-color="#27b4ff"/></linearGradient></defs><path class="trace" d="M0 60 H257 L266 46 L274 60 L280 8 L289 108 L296 60 L303 50 L310 60 H540 L549 46 L557 60 L563 8 L572 108 L579 60 L586 50 L593 60 H823 L832 46 L840 60 L846 8 L855 108 L862 60 L869 50 L876 60 H1132" stroke="url(#g1)"/><path class="spark" pathLength="100" d="M0 60 H257 L266 46 L274 60 L280 8 L289 108 L296 60 L303 50 L310 60 H540 L549 46 L557 60 L563 8 L572 108 L579 60 L586 50 L593 60 H823 L832 46 L840 60 L846 8 L855 108 L862 60 L869 50 L876 60 H1132"/></svg>
+      <svg class="beat narrow n1" viewBox="0 0 358 120" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="0" x2="358" y1="0" y2="0"><stop offset="0" stop-color="#ff1f9c"/><stop offset=".38" stop-color="#ff5b45"/><stop offset=".62" stop-color="#8b5cff"/><stop offset="1" stop-color="#27b4ff"/></linearGradient></defs><path class="trace" d="M0 60 H153 L162 46 L170 60 L176 8 L185 108 L192 60 L199 50 L206 60 H358" stroke="url(#g2)"/><path class="spark" pathLength="100" d="M0 60 H153 L162 46 L170 60 L176 8 L185 108 L192 60 L199 50 L206 60 H358"/></svg>
+      <svg class="beat narrow n2" viewBox="0 0 358 120" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="g3" gradientUnits="userSpaceOnUse" x1="0" x2="358" y1="0" y2="0"><stop offset="0" stop-color="#ff1f9c"/><stop offset=".38" stop-color="#ff5b45"/><stop offset=".62" stop-color="#8b5cff"/><stop offset="1" stop-color="#27b4ff"/></linearGradient></defs><path class="trace" d="M0 60 H153 L162 46 L170 60 L176 8 L185 108 L192 60 L199 50 L206 60 H358" stroke="url(#g3)"/><path class="spark" pathLength="100" d="M0 60 H153 L162 46 L170 60 L176 8 L185 108 L192 60 L199 50 L206 60 H358"/></svg>
+      <div class="bins" id="bins" role="group" aria-label="Token groups"></div>
+    </div>
+
+    <div class="work" id="work" hidden>
+      <div class="list-side">
+        <div class="list-head">
+          <div><h2 id="bin-title"></h2><p id="bin-note"></p></div>
+          <label class="limit">Clutter is worth up to
+            <select id="limit"><option value="1">$1</option><option value="5" selected>$5</option><option value="25">$25</option><option value="100">$100</option></select>
+          </label>
+        </div>
+        <ul class="tokens" id="tokens"></ul>
+        <form class="add" id="add" novalidate>
+          <label for="add-addr">Token missing? Add its contract address</label>
+          <div class="field"><input id="add-addr" autocomplete="off" spellcheck="false" placeholder="0x…"><button class="btn ghost" type="submit">Add token</button></div>
+          <p class="hint" id="add-msg"></p>
+        </form>
+      </div>
+      <aside class="ticket" id="ticket" aria-label="Your sale"></aside>
+    </div>
+  </section>
+
+  <section data-page="stake" hidden>
+    <div class="page-head"><h1>Stake PRGX</h1><p>Unstake whenever you like. There is no waiting period.</p></div>
+    <div id="stake-body"></div>
+  </section>
+
+  <section data-page="pools" hidden>
+    <div class="page-head"><h1>Add to a PRGX pool</h1><p>Put PRGX and another coin in together and earn a cut of every trade. Your share is yours to remove whenever you like.</p></div>
+    <div id="pools-body"></div>
+  </section>
+
+  <section data-page="proof" hidden>
+    <div class="page-head"><h1>Check us before you trust us</h1><p>Balances, supply and owners are read from PulseChain when you open this page. Lock dates come from the lock transactions. Follow the links to check any of it.</p></div>
+    <div id="proof-body"></div>
+  </section>
+</main>
+
+<footer>
+  <p>PurgeX sells through PulseX, 9mm and 9inch, straight from your wallet to theirs. It charges no fee and never holds your tokens.</p>
+  <p>Token prices can fall to nothing. This is a tool, not financial advice.</p>
+  <p><a href="https://t.me/purgex" rel="noopener" target="_blank">Telegram</a> <a href="https://x.com/purgex" rel="noopener" target="_blank">X</a> <a href="mailto:pulsepurgex@gmail.com">Email</a></p>
+</footer>
+
+<dialog id="wallets" aria-labelledby="wallets-title"><h2 id="wallets-title">Choose a wallet</h2><div id="wallet-list"></div><form method="dialog"><button class="btn ghost">Close</button></form></dialog>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

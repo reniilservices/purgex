@@ -1,0 +1,5 @@
+node_modules/
+contracts/test/out.json
+contracts/test/zapcode.txt
+.env
+.netlify/
