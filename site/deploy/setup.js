@@ -143,7 +143,7 @@ function oldStep() {
   const ours = o.people.filter(x => mine.includes(x.a)), others = o.people.filter(x => !mine.includes(x.a)), sum = (l, k) => l.reduce((t, x) => t + x[k], 0n);
   const owed = sum(o.people, 'owed'), short = owed > o.left ? owed - o.left + E18 : 0n, me = o.people.find(x => same(x.a, st.me));
   const need = own ? null : p(gone ? 'Nobody controls this contract any more.' : ['Connect the staking owner, ', link(o.owner), ', to use this.']);
-  const blocking = ours.filter(x => x.staked > 0n), ready = stopped && !blocking.length && !short && o.complete && !o.paused;
+  const blocking = ours.filter(x => x.staked > 0n), settled = stopped && !blocking.length && !short && o.complete && !o.paused, spare = o.left > owed + E18 ? o.left - owed - E18 : 0n, extra = settled && spare > 1000n * E18, ready = settled && !extra;
   return step(1, 'Close down the old staking contract', gone, p('This makes sure everyone else gets what they earned, then removes the power to withdraw their PRGX.'),
     o.complete ? null : p('Not every staker could be identified, so the totals below may be too low. The last two actions stay locked.', 'note'),
     task('Your other wallets', p('Paste any other wallets of yours that staked, so they are not counted as other people. This stays on this computer.'), null, el('div', { className: 'fields' }, el('textarea', { value: saved.mine, 'aria-label': 'Your other wallets', on: { change: e => { saved.mine = e.target.value; save(); draw(); } } }))),
@@ -153,6 +153,12 @@ function oldStep() {
     task('Top up what other people are owed', [p(`${others.length} other wallet${others.length === 1 ? '' : 's'} earned ${fmt(sum(others, 'owed'))} PRGX. The pool has ${fmt(o.left)}.`), short ? p(`${fmt(short)} PRGX short${ours.length ? ', counting your own wallets above' : ''}.`, 'no') : p('Everyone can be paid.', 'ok')],
       short ? button(`Pay in ${fmt(short)} PRGX`, () => run('Topping up', async () => { await approve(A.PRGX, A.STAKING, short); await send({ to: A.STAKING, data: call('depositRewards(uint256)', short) }); }), !st.me || !stopped || !!blocking.length || !o.complete || st.bal < short) : null,
       short && (!stopped || blocking.length) ? p('Do the steps above first, or this amount will be wrong.', 'no') : short && st.me && st.bal < short ? p(`This wallet has ${fmt(st.bal)} PRGX.`, 'no') : null),
+    gone ? null : task('Take back the extra', !settled ? p('Shows here once the steps above are done.') : extra ? p(`${fmt(spare)} PRGX is more than anyone is owed. Take it back first, because it would be locked here for good once you give up control.`, 'no') : p('Nothing extra is left in the pool.', 'ok'),
+      extra ? button(`Take back ${fmt(spare)} PRGX`, () => run('Taking back the extra', async () => {
+        await loadOld(); const n = st.old, due = n.people.reduce((t, x) => t + x.owed, 0n) + E18; // read it again right before sending
+        if (!n.complete || n.rate || n.left < due + spare) throw new Error('The numbers changed. Check the page again');
+        await send({ to: A.STAKING, data: call('withdrawRewardToken(uint256)', spare) });
+      }), !own) : null, extra ? need : null),
     task('Give up control for good', gone ? p('Done. Nobody can touch the PRGX still staked here.', 'ok') : p('After this nobody can withdraw other people’s PRGX, change rewards or pause it. Stakers can still unstake and claim. It cannot be undone.'), gone ? null : button('Give up control', () => run('Giving up control', () => send({ to: A.STAKING, data: call('renounceOwnership()') })), !own || !ready || !st.sure.renounce), gone ? null : !ready ? p('Finish the steps above first.', 'no') : own ? sure('renounce', 'I understand this is permanent') : need));
 }
 const LABEL = { zap: ['One-coin pool joining', 'Lets people join a pool with a single coin. It has no owner.'], stake: ['New PRGX staking', 'Replaces the old staking contract. The connected wallet becomes its owner, which can only add rewards.'] };
