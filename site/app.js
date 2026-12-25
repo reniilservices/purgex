@@ -683,6 +683,7 @@ function drawHistory(h) {
   return [card('Price of 1 million PRGX', 'US dollars, end of each day, in the main PRGX and PLS pool.', pick, line, table(['Day', 'Price of 1M PRGX'], cut.map(x => [day(x.t), cents(x.price * 1e6)]).reverse())),
     card('Traded each week', 'US dollars, main pool only.', cols, table(['Week of', 'Traded'], wk.map(([t, v]) => [day(t), cents(v)]).reverse()))];
 }
+const sums = rows => el('dl', { className: 'sums' }, rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
 async function loadStats() {
   const no = ++statsNo, box = $('stats-body');
   if (!box.childElementCount) box.replaceChildren(el('p', {}, 'Reading the numbers…'));
@@ -695,7 +696,12 @@ async function loadStats() {
   const pools = [...s.pools].sort((a, b) => b.pls - a.pls).map(p => ({ name: 'PRGX + ' + p.id, v: p.pls, text: p.usd === null ? amount(BigInt(Math.round(p.pls)) * E18) + ' PLS' : money(p.usd), sub: amount(p.prgx) + ' PRGX' }));
   box.replaceChildren(el('dl', { className: 'tiles' }, tile('Price of 1M PRGX', price === null ? 'No price' : cents(price)), tile('In all pools', total === null ? 'No price' : money(total), 'Both coins together'), tile('PRGX burned', s.burned > 0n ? amount(s.burned) : 'None yet', s.burned > 0n ? 'Gone for good' : 'Clearing out junk burns PRGX'), tile('Wallets holding PRGX', hold === null ? 'Unknown' : hold.toLocaleString('en'))),
     el('div', { id: 'hist', className: 'charts' }, hist.err ? card('Price of 1 million PRGX', '', el('p', {}, hist.err + '. Everything else on this page is live.'), el('button', { className: 'btn ghost', type: 'button', on: { click: loadStats } }, 'Try again')) : drawHistory(hist)),
-    el('div', { className: 'charts' }, card('Where all the PRGX is', `${amount(s.supply)} exist. No more can be made.`, hbars(where, 'Where all the PRGX is')), card('Size of each pool', 'What both coins in the pool are worth today.', hbars(pools, 'Size of each pool'))));
+    el('div', { className: 'charts' }, card('Where all the PRGX is', `${amount(s.supply)} exist. No more can be made.`, hbars(where, 'Where all the PRGX is')), card('Size of each pool', 'What both coins in the pool are worth today.', hbars(pools, 'Size of each pool'))),
+    el('div', { className: 'charts' },
+      card('Treasury', `Moving anything out needs ${s.extra.required} of ${s.extra.signers} signatures.`, sums([['PRGX held', amount(s.treasury)], ['Share of all PRGX', pct(s.treasury)], ['At today’s pool price', price === null ? 'No price' : money(price * n(s.treasury) / 1e6)], ['PRVX held', amount(s.extra.prvx)], ['Sent out so far', s.extra.actions ? 'See its transactions' : 'Nothing']]), el('p', { className: 'hint' }, 'The pools are far too small to sell this much PRGX at that price.'), out(`${SCAN}/address/${A.TREASURY}`, 'See the treasury on the explorer')),
+      card('Staking', s.stake.now ? 'The current contract, and what is still in the old one.' : 'What is in the staking contract.', sums(s.stake.now
+        ? [['PRGX staked', amount(s.stake.now.staked)], ['Share of all PRGX', pct(s.stake.now.staked)], ['Rewards paid each day', s.stake.now.rate ? amount(s.stake.now.rate * 86400n) + ' PRGX' : 'None right now'], ['Still staked in the old contract', amount(s.stake.old)], ['Left there to pay rewards', amount(s.stake.left)]]
+        : [['PRGX staked', amount(s.stake.old)], ['Share of all PRGX', pct(s.stake.old)], ['Left to pay rewards', amount(s.stake.left) + ' PRGX'], ['Rewards each day', s.stake.oldRate ? amount(s.stake.oldRate * 86400n) + ' PRGX' : 'Stopped']]), out(`${SCAN}/address/${P.STAKE || A.STAKING}`, 'See the staking contract on the explorer'))));
   if (hist.err) plots = []; plots.forEach(p => p.paint());
 }
 

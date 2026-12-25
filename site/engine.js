@@ -447,14 +447,18 @@ const OTHER_POOLS = [ // trade PRGX, but are not offered on the Pools page
 ];
 async function stats() {
   const all = [...await livePools(), ...OTHER_POOLS], bal = a => [A.PRGX, call('balanceOf(address)', a)];
-  const [r, coins, usd] = await Promise.all([multi([[A.PRGX, call('totalSupply()')], bal(A.TREASURY), bal(RESERVE), bal(A.STAKING), bal(STAKE || A.DEAD), bal(A.DEAD), ...all.map(p => bal(p.pair))]), multi(all.map(p => [p.coin, call('balanceOf(address)', p.pair)])), plsUsd()]);
-  if ([...r, ...coins].some(x => !x.ok)) throw new Offline('PulseChain is not answering');
+  const S = A.STAKING, T = A.TREASURY, F = STAKE || S;
+  const [r, coins, usd, x] = await Promise.all([multi([[A.PRGX, call('totalSupply()')], bal(A.TREASURY), bal(RESERVE), bal(A.STAKING), bal(STAKE || A.DEAD), bal(A.DEAD), ...all.map(p => bal(p.pair))]), multi(all.map(p => [p.coin, call('balanceOf(address)', p.pair)])), plsUsd(),
+    multi([[addrOf('PRVX'), call('balanceOf(address)', T)], [T, call('numConfirmationsRequired()')], [T, call('getOwners()')], [T, call('getTransactionCount()')], [S, call('totalStaked()')], [S, call('availableRewardBalance()')], [S, call('rewardRate()')], [F, call(STAKE ? 'totalSupply()' : 'totalStaked()')], [F, call('rewardRate()')], [F, call(STAKE ? 'periodFinish()' : 'lastUpdateTime()')]])]);
+  if ([...r, ...coins, ...x].some(x => !x.ok)) throw new Offline('PulseChain is not answering');
   const v = r.map(x => num(x.data)), sides = coins.map(x => num(x.data)), dead = v[5], pools = v.slice(6);
   // What each pool's other coin would fetch in PLS.
   const q = await bestRoutes(all.map((p, i) => ({ from: p.coin === A.WPLS ? addrOf('DAI') : p.coin, to: A.WPLS, amt: sides[i] / 50n || 1n })));
   const size = all.map((p, i) => ({ id: p.id === 'PLS' ? 'PLS' : p.id, prgx: pools[i], pls: p.coin === A.WPLS ? Number(sides[i]) / 1e18 : Number(q[i].out) / 1e18 * Number(sides[i]) / Number(sides[i] / 50n || 1n) }));
   const supply = v[0], staking = v[3] + (STAKE ? v[4] : 0n), inPools = pools.reduce((a, b) => a + b, 0n);
-  return { supply, burned: 10n ** 27n - supply + dead, inPools, treasury: v[1], reserve: v[2], staking, wallets: supply - inPools - v[1] - v[2] - staking - dead, pools: size.map(p => ({ ...p, usd: usd === null ? null : p.pls * usd * 2 })), usd };
+  const e = x.map((y, i) => i === 2 ? words(y.data).length - 2 : num(y.data));
+  const extra = { prvx: e[0], required: Number(e[1]), signers: e[2], actions: Number(e[3]) }, stake = { old: e[4], left: e[5], oldRate: e[6], now: STAKE ? { staked: e[7], rate: Number(e[9]) * 1000 > Date.now() ? e[8] : 0n } : null };
+  return { extra, stake, supply, burned: 10n ** 27n - supply + dead, inPools, treasury: v[1], reserve: v[2], staking, wallets: supply - inPools - v[1] - v[2] - staking - dead, pools: size.map(p => ({ ...p, usd: usd === null ? null : p.pls * usd * 2 })), usd };
 }
 const holders = async () => { const j = await getJson(`${EXPLORER_API}/v2/tokens/${A.PRGX}`); return j && j.holders ? +j.holders : null; };
 // Daily [time, USD price of one PRGX, USD traded] in the main pool, oldest first. From GeckoTerminal.
