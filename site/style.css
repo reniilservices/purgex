@@ -126,6 +126,7 @@ button.bin:hover svg { transform: scale(1.04); }
 .stake-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
 .panel { color: var(--ink); background: var(--paper); border-radius: 6px; padding: 24px; display: grid; gap: 18px; }
 .panel .sums { font-size: 1.05rem; }
+.stack { display: grid; gap: 24px; }
 .stake-grid form { display: grid; gap: 8px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .pool-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 22px 0; }

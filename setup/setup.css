@@ -1,0 +1,22 @@
+#role { margin-right: auto; color: var(--haze); }
+#steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; }
+.step { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 18px; color: var(--ink); background: var(--paper); border-radius: 6px; padding: 26px; }
+.num { width: 52px; height: 58px; display: grid; place-items: center; font-weight: 900; font-size: 1.4rem; color: #fff; background: var(--pink); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+.step.done .num { background: #6b3df0; }
+.body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.body p { max-width: 70ch; }
+.task { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; align-items: center; border-top: 1px solid var(--mist); padding-top: 16px; }
+.task h3 { font-size: 1.08rem; font-weight: 800; }
+.task p { color: var(--soft); }
+.task .ok { color: #5227c9; font-weight: 700; }
+.task .no { color: #a3230f; font-weight: 600; }
+.task .fields { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.task .fields label { display: grid; gap: 4px; font-size: .95rem; }
+.task > div, .task p, .task li { min-width: 0; overflow-wrap: anywhere; }
+.task .fields select { max-width: 100%; }
+.task .fields input { width: 190px; } .task .fields input.wide { width: 430px; max-width: 100%; }
+textarea { font: inherit; color: var(--ink); background: var(--paper); border: 2px solid #8b6fc9; border-radius: 6px; padding: 10px 12px; width: 100%; min-height: 74px; }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--mist); border-radius: 6px; padding: 16px; font: 500 .95rem/1.5 ui-monospace, Consolas, monospace; }
+.sure, .task .fields label.sure { display: flex; flex: 0 0 100%; gap: 10px; align-items: center; font-weight: 600; }
+.sure input, .task .fields .sure input { width: 20px; height: 20px; min-height: 0; accent-color: var(--pink); }
+@media (max-width: 700px) { #role { display: none; } .task .btn { white-space: normal; } .step { grid-template-columns: minmax(0, 1fr); padding: 18px; } .task { grid-template-columns: minmax(0, 1fr); } .page-head h1 { font-size: 2.1rem; } .task .fields input, .task .fields input.wide, .task .fields select { width: 100%; min-width: 0; } .task .fields label { width: 100%; } }

@@ -1,6 +1,6 @@
 const solc=require('solc'),fs=require('fs'),ganache=require('ganache'),{ethers}=require('ethers'),assert=require('assert');
 const src={'Z.sol':{content:fs.readFileSync(__dirname+'/../PurgeXZap.sol','utf8')},'T.sol':{content:'// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;import "@openzeppelin/contracts/token/ERC20/ERC20.sol";contract T is ERC20("t","t"){constructor(){_mint(msg.sender,1e33);}}'}};
-const out=JSON.parse(solc.compile(JSON.stringify({language:'Solidity',sources:src,settings:{evmVersion:'paris',optimizer:{enabled:true,runs:1},metadata:{bytecodeHash:'none',appendCBOR:false},outputSelection:{'*':{'*':['abi','evm.bytecode.object']}}}}),{import:p=>({contents:fs.readFileSync(__dirname+'/../../node_modules/'+p,'utf8')})}));
+const out=JSON.parse(solc.compile(JSON.stringify({language:'Solidity',sources:src,settings:{evmVersion:'paris',optimizer:{enabled:true,runs:200},outputSelection:{'*':{'*':['abi','evm.bytecode.object']}}}}),{import:p=>({contents:fs.readFileSync(__dirname+'/../../node_modules/'+p,'utf8')})}));
 (out.errors||[]).forEach(e=>console.log(e.severity,e.formattedMessage));
 const Z=out.contracts['Z.sol'].PurgeXZap,T=out.contracts['T.sol'].T;const J=p=>require('@uniswap/'+p);
 const Fa=J('v2-core/build/UniswapV2Factory.json'),Pa=J('v2-core/build/UniswapV2Pair.json'),Ro=J('v2-periphery/build/UniswapV2Router02.json'),We=J('v2-periphery/build/WETH9.json');

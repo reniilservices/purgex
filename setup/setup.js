@@ -1,0 +1,214 @@
+/* PurgeX setup: fixes the old staking contract, deploys the new contracts and runs treasury actions.
+   Only the wallets that own each contract can use its buttons; the contracts enforce that, not this page. */
+(function () {
+'use strict';
+const P = window.PX, { A, call, rpc, view, num, words, asAddr, w } = P;
+const SCAN = 'https://scan.pulsechain.com', E18 = 10n ** 18n, ZERO = '0x' + '0'.repeat(40);
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const k in props) { if (k === 'on') for (const e in props.on) n.addEventListener(e, props.on[e]); else if (k in n) n[k] = props[k]; else n.setAttribute(k, props[k]); }
+  n.append(...kids.flat(3).filter(x => x !== null && x !== undefined && x !== false)); return n;
+};
+const link = a => el('a', { href: `${SCAN}/address/${a}`, target: '_blank', rel: 'noopener noreferrer' }, a.slice(0, 6) + '…' + a.slice(-4));
+const isAddr = s => /^0x[0-9a-fA-F]{40}$/.test(s), same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+const fmt = (v, d = 18) => { const x = Number(v) / 10 ** d; return x >= 1e6 ? (x / 1e6).toFixed(2) + 'M' : x.toLocaleString('en', { maximumFractionDigits: x < 1 ? 6 : 2 }); };
+const parse = (s, d = 18) => { const m = /^(\d+)(?:\.(\d*))?$/.exec(String(s).replace(/,/g, '').trim()); return m ? BigInt(m[1]) * 10n ** BigInt(d) + BigInt((m[2] || '').slice(0, d).padEnd(d, '0') || 0) : null; };
+
+/* ---------- saved on this computer only ---------- */
+let saved = { zap: '', stake: '', farms: {}, mine: '' };
+try { saved = { ...saved, ...JSON.parse(localStorage.getItem('purgex-setup') || '{}') }; } catch {}
+const save = () => { try { localStorage.setItem('purgex-setup', JSON.stringify(saved)); } catch {} };
+
+const st = { me: null, provider: null, old: null, tre: null, chk: {}, busy: false, sure: {}, form: { days: '90', tAct: 'send', tTok: 'PRVX' } };
+const TOKENS = { PRGX: [A.PRGX, 18], PRVX: ['0xf6f8db0aba00007681f8faf16a0fda1c9b030b11', 18], 'glân': ['0x7065fbcfbb68d1a64c0a7d1614f4a96f52ea1f46', 18], 'PCOCK claim token': ['0x1fd80e1b42539ca69be414727aae67da4348ef6e', 18] };
+const nameOf = a => (Object.entries(TOKENS).find(([, t]) => same(t[0], a)) || [a.slice(0, 8) + '…'])[0];
+
+/* ---------- wallet ---------- */
+const wallets = new Map();
+addEventListener('eip6963:announceProvider', e => wallets.set(e.detail.info.uuid, e.detail));
+dispatchEvent(new Event('eip6963:requestProvider'));
+const rejected = e => e && (e.code === 4001 || /reject|denied|cancel/i.test(e.message || ''));
+const plain = e => rejected(e) ? 'Cancelled. Nothing was sent.' : String(e && e.message || e).replace(/execution reverted:?\s*/i, '').slice(0, 180) || 'The transaction would fail';
+function say(t, bad) { $('msg').hidden = !t; $('msg').textContent = t || ''; $('msg').classList.toggle('bad', !!bad); }
+async function onChain(p) {
+  if (BigInt(await p.request({ method: 'eth_chainId' })) === 369n) return;
+  await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x171' }] });
+  if (BigInt(await p.request({ method: 'eth_chainId' })) !== 369n) throw new Error('Switch your wallet to PulseChain first');
+}
+function openWallets() {
+  const list = [...wallets.values()]; if (!list.length && window.ethereum) list.push({ info: { name: 'Browser wallet' }, provider: window.ethereum });
+  $('wallet-list').replaceChildren(...(list.length ? list.map(x => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(x.provider) } }, x.info.name)) : [el('p', {}, 'No wallet found in this browser.')]));
+  $('wallets').showModal();
+}
+async function connect(p) {
+  try {
+    const [a] = await p.request({ method: 'eth_requestAccounts' }); await onChain(p);
+    if (st.provider !== p && p.on) p.on('accountsChanged', l => { st.me = l[0] ? l[0].toLowerCase() : null; st.sure = {}; load(); });
+    st.provider = p; st.me = a.toLowerCase(); $('wallets').close(); say(''); await load();
+  } catch (e) { $('wallet-list').append(el('p', { className: 'hint bad' }, plain(e))); }
+}
+async function send(tx) {
+  const p = st.provider; if (!p) throw new Error('Connect your wallet first');
+  await onChain(p);
+  const [now] = await p.request({ method: 'eth_accounts' }); if (!same(now, st.me)) throw new Error('The connected account changed. Try again');
+  const t = { from: st.me, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) }; if (tx.to) t.to = tx.to;
+  const gas = BigInt(await rpc('eth_estimateGas', [t])); // fails here, before signing, if the transaction would fail
+  const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });
+  say('Waiting for PulseChain to confirm…');
+  for (let i = 0; i < 120; i++) {
+    await P.sleep(2500); let r = null; try { r = await rpc('eth_getTransactionReceipt', [hash]); } catch {}
+    if (r) { if (BigInt(r.status) !== 1n) throw new Error('The transaction failed on PulseChain'); return r; }
+  }
+  throw new Error('Not confirmed after 5 minutes. Check your wallet before trying again: ' + hash);
+}
+const read = async (to, sig, ...a) => num(await view(to, call(sig, ...a)));
+async function approve(token, spender, v) { if (await read(token, 'allowance(address,address)', st.me, spender) < v) await send({ to: token, data: call('approve(address,uint256)', spender, v) }); }
+async function run(label, fn) {
+  if (st.busy) return; st.busy = true; say(label + '. Check your wallet…'); draw();
+  let end; try { const r = await fn(); end = [typeof r === 'string' ? r : label + ': done.']; } catch (e) { end = [`${label}: ${plain(e)}`, true]; }
+  st.busy = false; st.sure = {}; await load(); say(...end);
+}
+
+/* ---------- reading ---------- */
+async function stakers() {
+  const found = new Set(); let q = '', ok = false;
+  for (let i = 0; i < 40; i++) {
+    let j = null; for (let n = 0; n < 3 && !j; n++) { try { const r = await fetch(`https://api.scan.pulsechain.com/api/v2/addresses/${A.STAKING}/token-transfers?type=ERC-20&filter=to${q}`, { signal: AbortSignal.timeout(15000) }); if (r.ok) j = await r.json(); } catch {} }
+    if (!j) break;
+    (j.items || []).forEach(x => found.add(x.from.hash.toLowerCase()));
+    if (!j.next_page_params) { ok = true; break; }
+    q = '&' + new URLSearchParams(j.next_page_params);
+  }
+  return { list: [...found], ok };
+}
+const mineList = () => [...new Set([st.me, st.old && st.old.owner, ...(saved.mine.match(/0x[0-9a-fA-F]{40}/g) || [])].filter(Boolean).map(a => a.toLowerCase()))];
+async function loadOld() {
+  const S = A.STAKING, r = await P.multi(['owner()', 'paused()', 'totalStaked()', 'rewardRate()', 'availableRewardBalance()', 'lastUpdateTime()', 'rewardPerTokenStored()'].map(s => [S, call(s)]));
+  if (r.some(x => !x.ok)) throw new Error('The staking contract could not be read');
+  const o = { owner: asAddr(r[0].data), paused: num(r[1].data) === 1n, staked: num(r[2].data), rate: num(r[3].data), left: num(r[4].data), last: num(r[5].data), perToken: num(r[6].data) };
+  const who = await stakers(), per = 3, d = await P.multi(who.list.flatMap(a => [[S, call('userStaked(address)', a)], [S, call('userRewardPerTokenPaid(address)', a)], [S, call('pendingRewards(address)', a)]]));
+  if (d.some(x => !x.ok)) throw new Error('The stakers could not be read');
+  o.people = who.list.map((a, i) => { const [s, p, e] = d.slice(i * per, i * per + per).map(x => num(x.data)); return { a, staked: s, owed: P.oldEarned(o, s, p, e) }; }).filter(x => x.staked > 0n || x.owed > 0n);
+  o.complete = who.ok && o.people.reduce((t, x) => t + x.staked, 0n) === o.staked; // everyone is accounted for
+  st.old = o;
+}
+async function loadTreasury() {
+  const T = A.TREASURY, [c, req, ow] = await P.multi([[T, call('getTransactionCount()')], [T, call('numConfirmationsRequired()')], [T, call('getOwners()')]]);
+  if (!c.ok) throw new Error('The treasury could not be read');
+  const n = Number(num(c.data)), ids = [...Array(n).keys()].slice(-25), signers = words(ow.data).slice(2).map(x => '0x' + x.slice(24));
+  const txs = await P.multi(ids.flatMap(i => [[T, call('getTransaction(uint256)', BigInt(i))], [T, call('isConfirmed(uint256,address)', BigInt(i), st.me || ZERO)]]));
+  const bal = await P.multi(Object.values(TOKENS).map(t => [t[0], call('balanceOf(address)', T)]));
+  st.tre = { count: n, required: Number(num(req.data)), signers, isSigner: signers.some(s => same(s, st.me)), bal: Object.fromEntries(Object.keys(TOKENS).map((k, i) => [k, bal[i].ok ? num(bal[i].data) : 0n])),
+    txs: ids.map((id, i) => { const x = words(txs[i * 2].data), len = Number(BigInt('0x' + x[5])); return { id, to: '0x' + x[0].slice(24), value: BigInt('0x' + x[1]), done: BigInt('0x' + x[3]) === 1n, yes: Number(BigInt('0x' + x[4])), data: '0x' + x.slice(6).join('').slice(0, len * 2), mine: num(txs[i * 2 + 1].data) === 1n }; }).reverse() };
+}
+// A deployed contract is accepted only if its code is exactly ours and it points at the right tokens.
+const poolOf = id => P.POOLS.find(p => p.id === id);
+async function check(kind, addr) {
+  if (!isAddr(addr)) return { ok: false, why: 'Not a contract address' };
+  const imm = kind === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : [kind === 'stake' ? A.PRGX : poolOf(kind).pair, A.PRGX];
+  const want = CODE[kind === 'zap' ? 'PurgeXZap' : 'PurgeXRewards'].slice(2);
+  let have = (await rpc('eth_getCode', [addr, 'latest'])).slice(2);
+  if (!have) return { ok: false, why: 'There is no contract at this address' };
+  const tail = want.slice(-have.length); let bare = have;
+  for (const i of new Set(imm)) bare = bare.replaceAll(w(i), w(0));
+  if (bare !== tail) return { ok: false, why: 'This is not the expected contract' };
+  if (kind === 'zap') { const g = ['prgx()', 'wpls()', 'factory()', 'router()']; const r = await Promise.all(g.map(s => view(addr, call(s)))); return r.every((x, i) => same(asAddr(x), imm[i])) ? { ok: true } : { ok: false, why: 'It points at the wrong addresses' }; }
+  const r = await P.multi([[addr, call('stakingToken()')], [addr, call('rewardsToken()')], [addr, call('owner()')], [addr, call('rewardRate()')], [addr, call('periodFinish()')], [addr, call('totalSupply()')]]);
+  if (!same(asAddr(r[0].data), imm[0]) || !same(asAddr(r[1].data), imm[1])) return { ok: false, why: 'It points at the wrong tokens' };
+  return { ok: true, owner: asAddr(r[2].data), rate: num(r[3].data), finish: Number(num(r[4].data)), staked: num(r[5].data) };
+}
+const KINDS = ['zap', 'stake', ...P.POOLS.map(p => p.id)];
+const addrFor = k => k === 'zap' ? saved.zap : k === 'stake' ? saved.stake : saved.farms[k] || '';
+const setAddr = (k, a) => { if (k === 'zap') saved.zap = a; else if (k === 'stake') saved.stake = a; else saved.farms[k] = a; save(); };
+async function load() {
+  $('connect').textContent = st.me ? st.me.slice(0, 6) + '…' + st.me.slice(-4) : 'Connect wallet';
+  try {
+    await Promise.all([loadOld(), loadTreasury(), (async () => { st.bal = st.me ? await read(A.PRGX, 'balanceOf(address)', st.me) : 0n; })(), ...KINDS.map(async k => { st.chk[k] = addrFor(k) ? await check(k, addrFor(k)) : null; })]);
+  } catch (e) { say(plain(e) + '. Reload the page to try again.', true); }
+  draw();
+}
+
+/* ---------- drawing ---------- */
+const button = (text, fn, off, ghost) => el('button', { className: 'btn' + (ghost ? ' ghost' : ''), type: 'button', disabled: st.busy || !!off, on: { click: fn } }, text);
+const task = (title, text, action, extra) => el('div', { className: 'task' }, el('div', {}, el('h3', {}, title), text), action || el('span'), extra || null);
+const p = (t, c) => el('p', c ? { className: c } : {}, t);
+const sure = (id, text) => el('label', { className: 'sure' }, el('input', { type: 'checkbox', checked: !!st.sure[id], disabled: st.busy, on: { change: e => { st.sure[id] = e.target.checked; draw(); } } }), text);
+const input = (key, label, ph, wide) => el('label', {}, label, el('input', { value: st.form[key] || '', placeholder: ph || '', autocomplete: 'off', spellcheck: false, className: wide ? 'wide' : '', disabled: st.busy, on: { input: e => { st.form[key] = e.target.value; } } }));
+const step = (n, title, done, ...body) => el('section', { className: 'step' + (done ? ' done' : '') }, el('div', { className: 'num', 'aria-hidden': 'true' }, String(n)), el('div', { className: 'body' }, el('h2', {}, title), ...body));
+
+function oldStep() {
+  const o = st.old, own = same(o.owner, st.me), gone = BigInt(o.owner) === 0n, stopped = o.rate === 0n, mine = mineList();
+  const ours = o.people.filter(x => mine.includes(x.a)), others = o.people.filter(x => !mine.includes(x.a)), sum = (l, k) => l.reduce((t, x) => t + x[k], 0n);
+  const owed = sum(o.people, 'owed'), short = owed > o.left ? owed - o.left + E18 : 0n, me = o.people.find(x => same(x.a, st.me));
+  const need = own ? null : p(gone ? 'Nobody controls this contract any more.' : ['Connect the staking owner, ', link(o.owner), ', to use this.']);
+  const blocking = ours.filter(x => x.staked > 0n), ready = stopped && !blocking.length && !short && o.complete && !o.paused;
+  return step(1, 'Close down the old staking contract', gone, p('This makes sure everyone else gets what they earned, then removes the power to withdraw their PRGX.'),
+    o.complete ? null : p('Not every staker could be identified, so the totals below may be too low. The last two actions stay locked.', 'note'),
+    task('Your other wallets', p('Paste any other wallets of yours that staked, so they are not counted as other people. This stays on this computer.'), null, el('div', { className: 'fields' }, el('textarea', { value: saved.mine, 'aria-label': 'Your other wallets', on: { change: e => { saved.mine = e.target.value; save(); draw(); } } }))),
+    task('Stop new rewards', stopped ? p('Stopped.', 'ok') : p(`${fmt(o.rate * 86400n)} PRGX a day is being promised and only ${fmt(o.left)} is left to pay it.`), stopped ? null : button('Stop rewards', () => run('Stopping rewards', () => send({ to: A.STAKING, data: call('stopRewards()') })), !own), stopped ? null : need),
+    task('Take your own stakes out', !blocking.length ? p('None of your wallets is staked here.', 'ok') : [p('Take out each of your wallets and give up its rewards, so the pool goes to other people:'), el('ul', {}, blocking.map(x => el('li', {}, link(x.a), ` ${fmt(x.staked)} staked, ${fmt(x.owed)} in rewards`))), p(me && me.staked > 0n ? 'You are connected with one of them now.' : 'Switch to one of these wallets to take it out.')],
+      me && me.staked > 0n ? button('Unstake and give up rewards', () => run('Unstaking', () => send({ to: A.STAKING, data: call('emergencyWithdraw()') })), !stopped || !st.sure.exit) : null, me && me.staked > 0n ? [!stopped ? p('Stop rewards first.', 'no') : sure('exit', `I give up ${fmt(me.owed)} PRGX of rewards from this wallet`)] : null),
+    task('Top up what other people are owed', [p(`${others.length} other wallet${others.length === 1 ? '' : 's'} earned ${fmt(sum(others, 'owed'))} PRGX. The pool has ${fmt(o.left)}.`), short ? p(`${fmt(short)} PRGX short${ours.length ? ', counting your own wallets above' : ''}.`, 'no') : p('Everyone can be paid.', 'ok')],
+      short ? button(`Pay in ${fmt(short)} PRGX`, () => run('Topping up', async () => { await approve(A.PRGX, A.STAKING, short); await send({ to: A.STAKING, data: call('depositRewards(uint256)', short) }); }), !st.me || !stopped || !!blocking.length || !o.complete || st.bal < short) : null,
+      short && (!stopped || blocking.length) ? p('Do the steps above first, or this amount will be wrong.', 'no') : short && st.me && st.bal < short ? p(`This wallet has ${fmt(st.bal)} PRGX.`, 'no') : null),
+    task('Give up control for good', gone ? p('Done. Nobody can touch the PRGX still staked here.', 'ok') : p('After this nobody can withdraw other people’s PRGX, change rewards or pause it. Stakers can still unstake and claim. It cannot be undone.'), gone ? null : button('Give up control', () => run('Giving up control', () => send({ to: A.STAKING, data: call('renounceOwnership()') })), !own || !ready || !st.sure.renounce), gone ? null : !ready ? p('Finish the steps above first.', 'no') : own ? sure('renounce', 'I understand this is permanent') : need));
+}
+const LABEL = { zap: ['One-coin pool joining', 'Lets people join a pool with a single coin. It has no owner.'], stake: ['New PRGX staking', 'Replaces the old staking contract. The connected wallet becomes its owner, which can only add rewards.'] };
+function deployRow(k) {
+  const a = addrFor(k), c = st.chk[k], [title, text] = LABEL[k] || [`Rewards for the PRGX + ${k} pool`, 'Pays extra PRGX to people who stake their share of this pool.'], good = c && c.ok;
+  const deploy = () => run('Deploying', async () => {
+    const args = k === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : [k === 'stake' ? A.PRGX : poolOf(k).pair, A.PRGX, st.me];
+    const r = await send({ data: CODE[k === 'zap' ? 'PurgeXZap' : 'PurgeXRewards'] + args.map(w).join('') });
+    setAddr(k, r.contractAddress.toLowerCase()); const v = await check(k, r.contractAddress); if (!v.ok) throw new Error('Deployed, but the check failed: ' + v.why);
+    return `${title} is live at ${r.contractAddress}`;
+  });
+  const own = good && same(c.owner, st.me), live = good && c.finish * 1000 > Date.now();
+  const fund = () => run('Adding rewards', async () => { const v = parse(st.form['amt' + k]), d = +st.form.days; if (!v) throw new Error('Enter how much PRGX to add'); if (!(d >= 7 && d <= 365)) throw new Error('Choose between 7 and 365 days'); if (v > st.bal) throw new Error(`This wallet has ${fmt(st.bal)} PRGX`); await approve(A.PRGX, a, v); await send({ to: a, data: call('fund(uint256,uint256)', v, BigInt(Math.round(d * 86400))) }); st.form['amt' + k] = ''; });
+  const trial = () => run('Testing', async () => { const g = await rpc('eth_call', [{ from: st.me, to: a, value: '0x' + (1000n * E18).toString(16), data: call('zap(address,address,uint256,uint256,uint256)', A.WPLS, ZERO, 0n, 1n, Math.floor(Date.now() / 1000) + 900) }, 'latest']); if (!num(g)) throw new Error('It returned nothing'); return 'Test passed. It would add 1,000 PLS to the main pool. Nothing was sent.'; });
+  return task(title, [p(text), good ? p([k === 'zap' ? 'Live and checked: ' : live ? `Live, paying ${fmt(c.rate * 86400n)} PRGX a day until ${new Date(c.finish * 1000).toLocaleDateString('en-GB')}: ` : 'Live and checked, but not funded yet: ', link(a)], 'ok') : a ? p(['Problem with ', link(a), ': ' + (c ? c.why : 'not checked yet')], 'no') : null],
+    good ? k === 'zap' ? button('Test without sending', trial, !st.me, true) : null : button('Deploy', deploy, !st.me),
+    good && k !== 'zap' ? own ? el('div', { className: 'fields' }, input('amt' + k, 'PRGX to add', '1000000'), input('days', 'Over how many days'), button('Add rewards', fund)) : p(['Only its owner, ', link(c.owner), ', can add rewards.'])
+      : !good ? el('div', { className: 'fields' }, input('adr' + k, 'Already deployed? Paste the address', '0x…', true), button('Check it', () => { const v = (st.form['adr' + k] || '').trim().toLowerCase(); if (!isAddr(v)) return say('That is not a contract address.', true); setAddr(k, v); load(); }, false, true)) : null);
+}
+function describe(x) {
+  const s = x.data.slice(0, 10), v = words('0x' + x.data.slice(10));
+  if (s === P.sel('transfer(address,uint256)')) return [`Send ${fmt(BigInt('0x' + v[1]))} ${nameOf(x.to)} to `, link('0x' + v[0].slice(24))];
+  if (s === P.sel('burn(uint256)') && same(x.to, A.PRGX)) return `Burn ${fmt(BigInt('0x' + v[0]))} PRGX for good`;
+  return ['Another action on ', link(x.to)];
+}
+function submitData(to, data) { const d = data.slice(2); return P.sel('submitTransaction(address,uint256,bytes)') + w(to) + w(0) + w(96) + w(d.length / 2) + d.padEnd(Math.ceil(d.length / 64) * 64, '0'); }
+function treasuryStep() {
+  const t = st.tre, f = st.form, tested = t.txs.some(x => x.done), T = A.TREASURY, off = !t.isSigner;
+  const propose = () => run('Proposing', async () => {
+    const [tok, dec] = TOKENS[f.tTok], v = f.tAct === 'all' ? t.bal[f.tTok] : parse(f.tAmt, dec); if (!v) throw new Error('Enter an amount'); if (v > t.bal[f.tTok]) throw new Error('The treasury does not hold that much');
+    const burn = f.tAct === 'burn'; if (burn && f.tTok !== 'PRGX') throw new Error('Only PRGX can be burned'); if (!burn && !isAddr((f.tTo || '').trim())) throw new Error('Enter the wallet to send to');
+    if (!burn && BigInt(f.tTo.trim()) < 65536n) throw new Error('That address is not a wallet');
+    if (!tested && f.tTok === 'PRGX') throw new Error('Move a small token such as PRVX first, to prove the signer wallets work');
+    const data = burn ? call('burn(uint256)', v) : call('transfer(address,uint256)', f.tTo.trim(), v);
+    await view(tok, data, T); // would the treasury be able to do this?
+    await send({ to: T, data: submitData(tok, data) }); f.tAmt = ''; return `Proposed, and your approval counted. ${t.required - 1} more needed.`;
+  });
+  const pick = (key, opts, label) => el('label', {}, label, el('select', { disabled: st.busy, on: { change: e => { f[key] = e.target.value; draw(); } } }, opts.map(([v, n]) => el('option', { value: v, selected: f[key] === v }, n))));
+  if (f.tAct === 'burn') f.tTok = 'PRGX';
+  return step(3, 'Treasury', false, p(`Each action needs ${t.required} of the ${t.signers.length} signer wallets, then one of them carries it out. Start with PRVX to prove the wallets work.`),
+    off ? p(st.me ? 'The connected wallet is not a signer. Switch to one of these:' : 'Connect a signer wallet:', 'no') : p('The connected wallet is a signer.', 'ok'), off ? el('ul', {}, t.signers.map(s => el('li', {}, link(s)))) : null,
+    task('Propose an action', p(`The treasury holds ${Object.entries(t.bal).map(([k, v]) => `${fmt(v)} ${k}`).join(', ')}.`), null, el('div', { className: 'fields' }, pick('tAct', [['send', 'Send an amount'], ['all', 'Send all'], ['burn', 'Burn PRGX']], 'Action'), pick('tTok', Object.keys(TOKENS).map(k => [k, k]), 'Token'), f.tAct === 'all' ? null : input('tAmt', 'Amount', '0'), f.tAct === 'burn' ? null : input('tTo', 'Send to', '0x…', true), button('Propose', propose, off || (f.tAct === 'burn' && !st.sure.burn)), f.tAct === 'burn' ? sure('burn', 'I understand burned PRGX is gone for good') : null)),
+    t.txs.length ? t.txs.map(x => task(`Action ${x.id + 1}`, [p(describe(x)), p(x.done ? 'Carried out.' : `${x.yes} of ${t.required} approvals${x.mine ? ', including this wallet' : ''}.`, x.done ? 'ok' : '')], x.done ? null : x.yes >= t.required ? button('Carry it out', () => run('Carrying it out', () => send({ to: T, data: call('executeTransaction(uint256)', BigInt(x.id)) })), off) : button('Approve', () => run('Approving', () => send({ to: T, data: call('confirmTransaction(uint256)', BigInt(x.id)) })), off || x.mine))) : p('No actions yet.'));
+}
+function lastStep() {
+  const q = k => st.chk[k] && st.chk[k].ok ? `'${addrFor(k)}'` : 'null', any = KINDS.some(k => st.chk[k] && st.chk[k].ok);
+  const text = `ZAP = ${q('zap')}\nSTAKE = ${q('stake')}\n` + P.POOLS.map(x => `${x.id} pool farm = ${q(x.id)}`).join('\n');
+  return step(4, 'Switch them on', false, p('Copy these settings and send them to Claude, or put them into site/engine.js yourself. The site uses a contract only once its address is there.'), el('pre', {}, text), el('div', { className: 'row' }, button('Copy settings', async () => { try { await navigator.clipboard.writeText(text); say('Copied.'); } catch { say('Select the text and copy it by hand.', true); } }, !any)));
+}
+function draw() {
+  if (!st.old || !st.tre) { $('steps').replaceChildren(el('p', {}, 'Reading the contracts…')); return; }
+  $('role').textContent = !st.me ? '' : [same(st.old.owner, st.me) && 'Staking owner', st.tre.isSigner && 'Treasury signer'].filter(Boolean).join(', ') || 'No special role';
+  $('steps').replaceChildren(oldStep(),
+    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && st.chk.stake && st.chk.stake.ok, p('None of these has been audited. Start with small amounts. The first two are the ones to do now.'), p('Hold off on pool rewards until all the large PRGX holdings are settled. They invite people to add money that a big sale could take.', 'note'), KINDS.map(deployRow)),
+    treasuryStep(), lastStep());
+}
+$('connect').addEventListener('click', openWallets);
+draw(); load();
+window.PXSetup = { st, load, saved };
+})();

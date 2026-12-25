@@ -1,6 +1,6 @@
 const solc=require('solc'),fs=require('fs'),ganache=require('ganache'),{ethers}=require('ethers'),assert=require('assert');
 const src={'PurgeXRewards.sol':{content:fs.readFileSync(__dirname+'/../PurgeXRewards.sol','utf8')},'T.sol':{content:'// SPDX-License-Identifier: MIT\npragma solidity 0.8.24;import "@openzeppelin/contracts/token/ERC20/ERC20.sol";contract T is ERC20("t","t"){constructor(){_mint(msg.sender,1e33);}}'}};
-const out=JSON.parse(solc.compile(JSON.stringify({language:'Solidity',sources:src,settings:{evmVersion:'paris',optimizer:{enabled:true,runs:500},outputSelection:{'*':{'*':['abi','evm.bytecode.object']}}}}),{import:p=>({contents:fs.readFileSync(__dirname+'/../../node_modules/'+p,'utf8')})}));
+const out=JSON.parse(solc.compile(JSON.stringify({language:'Solidity',sources:src,settings:{evmVersion:'paris',optimizer:{enabled:true,runs:200},outputSelection:{'*':{'*':['abi','evm.bytecode.object']}}}}),{import:p=>({contents:fs.readFileSync(__dirname+'/../../node_modules/'+p,'utf8')})}));
 (out.errors||[]).forEach(e=>console.log(e.severity,e.formattedMessage));
 const R=out.contracts['PurgeXRewards.sol'].PurgeXRewards,T=out.contracts['T.sol'].T;fs.writeFileSync(__dirname+'/out.json',JSON.stringify({abi:R.abi,bytecode:'0x'+R.evm.bytecode.object}));
 (async()=>{const gp=ganache.provider({logging:{quiet:true},chain:{hardfork:'merge'},wallet:{totalAccounts:7}});const pr=new ethers.BrowserProvider(gp,undefined,{cacheTimeout:-1});pr.pollingInterval=5;

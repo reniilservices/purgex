@@ -337,16 +337,25 @@ async function scan(owner, note = () => {}) {
 async function scanOne(owner, token) { const ctx = await context(); return (await inspect(owner.toLowerCase(), new Map([[token.toLowerCase(), {}]]), ctx))[0] || null; }
 
 /* ---------- PRGX, staking, proof ---------- */
+/* Address of the PurgeXRewards contract that takes PRGX. While null, the Stake page uses the original contract. */
+const STAKE = null;
+// The original contract's own pendingRewardsOf() ignores unclaimed time once rewards are stopped, so work it out here.
+const oldEarned = (j, staked, paid, stored) => {
+  const now = BigInt(Math.floor(Date.now() / 1000)), extra = j.staked > 0n && now > j.last ? j.rate * (now - j.last) * 10n ** 18n / j.staked : 0n;
+  return staked * (j.perToken + extra - paid) / 10n ** 18n + stored;
+};
 async function project(user) {
   const S = A.STAKING, u = user || A.DEAD;
   const c = [[A.PRGX, call('totalSupply()')], [A.PRGX, call('owner()')], [S, call('owner()')], [S, call('totalStaked()')], [S, call('rewardRate()')], [S, call('availableRewardBalance()')], [S, call('lastUpdateTime()')], [S, call('paused()')],
-    [S, call('userStaked(address)', u)], [S, call('pendingRewardsOf(address)', u)], [A.PRGX, call('balanceOf(address)', u)], [A.PRGX, call('balanceOf(address)', A.TREASURY)], [A.TREASURY, call('numConfirmationsRequired()')], [A.TREASURY, call('getOwners()')],
-    [A.PRGX, call('balanceOf(address)', A.POOL)], [A.WPLS, call('balanceOf(address)', A.POOL)]];
-  const r = await multi(c);
-  if (r.some(x => x.ok === null)) throw new Offline('PulseChain is not answering');
+    [S, call('userStaked(address)', u)], [S, call('pendingRewards(address)', u)], [A.PRGX, call('balanceOf(address)', u)], [A.PRGX, call('balanceOf(address)', A.TREASURY)], [A.TREASURY, call('numConfirmationsRequired()')], [A.TREASURY, call('getOwners()')],
+    [A.PRGX, call('balanceOf(address)', A.POOL)], [A.WPLS, call('balanceOf(address)', A.POOL)], [S, call('rewardPerTokenStored()')], [S, call('userRewardPerTokenPaid(address)', u)]];
+  const F = STAKE ? [[STAKE, call('balanceOf(address)', u)], [STAKE, call('earned(address)', u)], [STAKE, call('totalSupply()')], [STAKE, call('rewardRate()')], [STAKE, call('periodFinish()')], [STAKE, call('owner()')]] : [];
+  const r = await multi([...c, ...F]), f = r.slice(c.length);
+  if (r.some(x => x.ok === null) || f.some(x => !x.ok)) throw new Offline('PulseChain is not answering');
   const n = i => r[i].ok ? num(r[i].data) : null, ad = i => r[i].ok ? asAddr(r[i].data) : null;
   const since = BigInt(Math.floor(Date.now() / 1000)) - n(6);
-  return { supply: n(0), tokenOwner: ad(1), stakeOwner: ad(2), staked: n(3), rate: n(4), rewards: n(5), accrued: since * n(4), paused: n(7) === 1n, mine: n(8), pending: n(9), balance: n(10), treasury: n(11), required: Number(n(12)), signers: words(r[13].data).length - 2, poolPrgx: n(14), poolPls: n(15), plsUsd: await plsUsd() };
+  const old = { staked: n(3), rate: n(4), last: n(6), perToken: n(16) };
+  return { farm: STAKE ? { mine: num(f[0].data), pending: num(f[1].data), staked: num(f[2].data), rate: num(f[3].data), finish: Number(num(f[4].data)), owner: asAddr(f[5].data) } : null, supply: n(0), tokenOwner: ad(1), stakeOwner: ad(2), staked: n(3), rate: n(4), rewards: n(5), accrued: since * n(4), paused: n(7) === 1n, mine: n(8), pending: oldEarned(old, n(8), n(17), n(9)), balance: n(10), treasury: n(11), required: Number(n(12)), signers: words(r[13].data).length - 2, poolPrgx: n(14), poolPls: n(15), plsUsd: await plsUsd() };
 }
 
 /* ---------- liquidity pools ----------
@@ -395,5 +404,5 @@ async function zapQuote(p, pay, amount) {
   return { share, loss: fair > 0 ? Math.max(0, 1 - Number(share) / fair) : 0 };
 }
 
-root.PX = { ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+root.PX = { STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

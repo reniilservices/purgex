@@ -112,7 +112,7 @@ function drawTicket() {
     if (gas > got) kids.push(el('p', { className: 'note' }, 'This costs more in network fees than it pays.'));
   }
   if (state.get !== 'PLS' && state.picked.has(target(state.get).addr)) kids.push(el('p', { className: 'note' }, `You asked for ${coin}, so the ${coin} you already hold will be kept.`));
-  if (state.get === 'STAKE' && state.proj && state.proj.accrued > state.proj.rewards) kids.push(el('p', { className: 'note' }, 'The staking reward pool is short right now, so new rewards may not be paid. See Stake.'));
+  if (state.get === 'STAKE' && !P.STAKE && state.proj && state.proj.accrued > state.proj.rewards) kids.push(el('p', { className: 'note' }, 'The staking reward pool is short right now, so new rewards may not be paid. See Stake.'));
   kids.push(el('label', {}, 'Cancel a sale if the price drops more than ', el('select', { on: { change: e => { state.slip = +e.target.value; } } }, [1, 2, 5].map(n => el('option', { value: n, selected: state.slip === n }, n + '%')))));
   const verb = { PLS: 'for PLS', COIN: 'for ' + coin, PRGX: 'for PRGX', STAKE: 'and stake PRGX', BURN: 'and burn PRGX' }[state.get];
   kids.push(!state.account ? el('button', { className: 'btn wide', type: 'button', on: { click: openWallets } }, 'Connect wallet to sell')
@@ -271,7 +271,7 @@ async function sell(list) {
     for (const t of list) { if (state.run.stop) break; if (await sellOne(t) === 'stop') { state.run.halt = true; break; } }
     if (get !== 'PLS' && state.run.got > 0n && !state.run.halt && !state.run.stop && await buyCoin()) {
       const amt = state.run.bought;
-      if (get === 'STAKE') { const s = step('Stake PRGX'); try { await approve(A.PRGX, A.STAKING, amt); const r = await send({ to: A.STAKING, data: call('stake(uint256)', amt) }); mark(s, 'ok', `${amount(amt)} PRGX staked`, r.hash); state.run.staked = true; } catch (e) { failed(s, e); } }
+      if (get === 'STAKE') { const s = step('Stake PRGX'); try { const to = P.STAKE || A.STAKING; await approve(A.PRGX, to, amt); const r = await send({ to, data: call('stake(uint256)', amt) }); mark(s, 'ok', `${amount(amt)} PRGX staked`, r.hash); state.run.staked = true; } catch (e) { failed(s, e); } }
       if (get === 'BURN') { const s = step('Burn PRGX'); try { const r = await send({ to: A.PRGX, data: call('burn(uint256)', amt) }); mark(s, 'ok', `${amount(amt)} PRGX destroyed`, r.hash); state.run.burned = true; } catch (e) { failed(s, e); } }
     }
   } catch (e) { failed(step('Run stopped'), e); }
@@ -308,7 +308,24 @@ const act = (label, fn) => async e => {
   try { await fn(); stakeMsg = ['Done.']; } catch (x) { stakeMsg = [rejected(x) ? 'Cancelled.' : plain(x), true]; }
   await loadStake();
 };
+function drawNewStake(busy) {
+  const j = state.proj, f = j.farm, live = f.finish * 1000 > Date.now() && f.rate > 0n, dis = !!busy;
+  const pool = el('div', { className: 'panel' }, el('h2', {}, 'The pool'), el('dl', { className: 'sums' }, [['Staked by everyone', amount(f.staked) + ' PRGX'], ['Paid out each day', live ? amount(f.rate * 86400n) + ' PRGX' : 'Nothing right now'], ...(live ? [['Rewards run until', new Date(f.finish * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })]] : [])].flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])),
+    el('p', {}, 'Rewards are paid into the contract before they are promised. Nobody, including PurgeX, can take staked PRGX or pause unstaking.'));
+  const note = stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null;
+  const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(label, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: dis, on: { click: () => { inp.value = exact(max, 18); } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: dis }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
+  const mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'), !state.account ? [el('p', {}, 'Connect your wallet to see your stake and rewards.'), el('button', { className: 'btn', type: 'button', on: { click: openWallets } }, 'Connect wallet')] : [
+    el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', { className: 'big' }, amount(f.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(f.pending) + ' PRGX')),
+    el('button', { className: 'btn ghost', type: 'button', disabled: dis || f.pending === 0n, on: { click: act('Claiming rewards', () => send({ to: P.STAKE, data: call('getReward()') })) } }, 'Claim rewards'),
+    form('st-in', 'Stake PRGX', j.balance, 'Stake', async v => { await approve(A.PRGX, P.STAKE, v); await send({ to: P.STAKE, data: call('stake(uint256)', v) }); }),
+    form('st-out', 'Unstake PRGX', f.mine, 'Unstake', v => send({ to: P.STAKE, data: call('withdraw(uint256)', v) })), note]);
+  const old = j.mine > 0n || j.pending > 0n ? el('div', { className: 'panel' }, el('h2', {}, 'Your old stake'), el('p', {}, 'This is in the original staking contract, which no longer pays new rewards. Take it out, then stake it here.'),
+    el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', {}, amount(j.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(j.pending) + ' PRGX')),
+    el('div', { className: 'row' }, el('button', { className: 'btn', type: 'button', disabled: dis || j.mine === 0n, on: { click: act('Unstaking', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, 'Unstake all'), el('button', { className: 'btn ghost', type: 'button', disabled: dis || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claiming rewards', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'))) : null;
+  $('stake-body').replaceChildren(el('div', { className: 'stake-grid' }, mine, el('div', { className: 'stack' }, old, pool)));
+}
 function drawStake(busy) {
+  if (state.proj.farm) return drawNewStake(busy);
   const j = state.proj, box = $('stake-body'), short_ = j.accrued > j.rewards;
   const risky = j.stakeOwner && BigInt(j.stakeOwner) > 1n && !same(j.stakeOwner, A.TREASURY);
   const facts = el('div', { className: 'panel' }, el('h2', {}, 'The pool'), el('dl', { className: 'sums' }, [['Staked by everyone', amount(j.staked) + ' PRGX'], ['Left to pay rewards', amount(j.rewards) + ' PRGX'], ['Paid out each day, if funded', amount(j.rate * 86400n) + ' PRGX']].flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])),
@@ -440,8 +457,9 @@ async function loadProof() {
   const rows = [
     ['PRGX supply', [`${amount(j.supply)} PRGX. No new PRGX can be created`], A.PRGX],
     ['PRGX burned', [j.supply < START ? `${amount(START - j.supply)} PRGX destroyed for good` : 'None yet. Be the first from the Sort page'], A.PRGX],
-    ['Who controls the PRGX token', [gone(j.tokenOwner) ? 'Nobody. Ownership was given up' : `One wallet, ${short(j.tokenOwner)}`], A.PRGX],
-    ['Who controls staking', who, A.STAKING],
+    ['Who controls the PRGX token', [!j.tokenOwner ? 'Could not be read just now' : gone(j.tokenOwner) ? 'Nobody. Ownership was given up' : `One wallet, ${short(j.tokenOwner)}`], A.PRGX],
+    ...(j.farm ? [['Staking', ['PRGX rewards are paid in up front. The owner can add rewards, but cannot take stakes or pause unstaking'], P.STAKE]] : []),
+    [j.farm ? 'Who controls the old staking' : 'Who controls staking', who, A.STAKING],
     ['Treasury', [`${amount(j.treasury)} PRGX. Moving it needs ${j.required} of ${j.signers} signatures`], A.TREASURY],
     ['Main pool', [`${amount(j.poolPrgx)} PRGX and ${amount(j.poolPls)} PLS${usd}. A pool this size moves on small trades`], A.POOL],
     ...LOCKS.map(([n, a, d]) => [n, [`Locked until ${d}`], a]),
