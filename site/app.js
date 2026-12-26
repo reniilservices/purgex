@@ -745,12 +745,27 @@ async function loadProof() {
   box.replaceChildren(el('table', { className: 'proof' }, el('tbody', {}, rows.map(([k, [v, watch], a]) => el('tr', {}, el('th', { scope: 'row' }, k), el('td', { className: watch ? 'watch' : '' }, v + '.'), el('td', {}, a ? out(`${SCAN}/address/${a}`, short(a)) : ''))))));
 }
 
+/* ---------- live chart ---------- */
+// GeckoTerminal's own chart, in a frame. Only pools it prices in PRGX (its USDC pool page charts USDC). Daily view: PRGX trades too rarely to fill a shorter one.
+const GECKO = ['PLS', 'PCOCK', 'PRVX', 'WETH'].map(id => ({ id, pair: P.POOLS.find(p => p.id === id).pair }));
+let geckoAt = 'PLS';
+function drawGecko(box) {
+  const g = GECKO.find(x => x.id === geckoAt), page = `https://www.geckoterminal.com/pulsechain/pools/${g.pair}`;
+  if (box.dataset.pool === g.id) return; // already showing, so don't load it again
+  box.dataset.pool = g.id;
+  const frame = el('iframe', { title: `PRGX and ${g.id} price chart from GeckoTerminal`, src: `${page}?embed=1&info=0&swaps=0&grayscale=0&light_chart=0&chart_type=price&resolution=1d`, loading: 'lazy', referrerPolicy: 'no-referrer', allowFullscreen: true });
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'); // it can draw and open links, but not move this page elsewhere
+  box.replaceChildren(el('div', { className: 'gecko-top' }, el('h2', {}, 'PRGX live chart'), el('div', { className: 'row', role: 'group', 'aria-label': 'Pool shown in the chart' }, GECKO.map(x => el('button', { type: 'button', className: 'gecko-pick', 'aria-pressed': String(x.id === g.id), on: { click: () => { geckoAt = x.id; drawGecko(box); } } }, x.id)))),
+    frame, el('p', {}, out(page, 'Open on GeckoTerminal')));
+}
+
 /* ---------- pages ---------- */
 const current = () => { const h = location.hash.slice(1); return h === 'proof' ? 'stats' : ['swap', 'stake', 'pools', 'stats'].includes(h) ? h : 'sort'; }; // #proof: the page's old address
 function route() {
   const p = current();
   document.querySelectorAll('[data-page]').forEach(s => { s.hidden = s.dataset.page !== p; });
   document.querySelectorAll('[data-nav]').forEach(a => a.dataset.nav === p ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  if (p === 'swap' || p === 'stats') drawGecko($('gecko-' + p));
   if (p === 'swap') loadSwap(); if (p === 'stake') loadStake(); if (p === 'pools') loadPools(); if (p === 'stats') { loadStats(); loadProof(); }
 }
 window.addEventListener('hashchange', route);
