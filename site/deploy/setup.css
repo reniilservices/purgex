@@ -19,6 +19,7 @@ main { padding-bottom: 120px; }
 .task > div, .task p, .task li { min-width: 0; overflow-wrap: anywhere; }
 .task .fields select { max-width: 100%; }
 .task .fields input { width: 190px; } .task .fields input.wide { width: 430px; max-width: 100%; }
+.who { display: grid; gap: 6px; } .who .link { margin-left: 6px; }
 textarea { font: inherit; color: var(--ink); background: var(--paper); border: 2px solid #8b6fc9; border-radius: 6px; padding: 10px 12px; width: 100%; min-height: 74px; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--mist); border-radius: 6px; padding: 16px; font: 500 .95rem/1.5 ui-monospace, Consolas, monospace; }
 .sure, .task .fields label.sure { display: flex; flex: 0 0 100%; gap: 10px; align-items: center; font-weight: 600; }
