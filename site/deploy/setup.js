@@ -67,15 +67,15 @@ async function connect(p) {
     st.provider = p; st.me = a.toLowerCase(); $('wallets').close(); say(''); await load();
   } catch (e) { $('wallet-list').append(el('p', { className: 'hint bad' }, plain(e))); }
 }
-async function send(tx) {
+async function send(tx, note = '') {
   const p = st.provider; if (!p) throw new Error('Connect your wallet first');
   await onChain(p);
   const [now] = await ask(p, 'eth_accounts'); if (!same(now, st.me)) throw new Error('The connected account changed. Try again');
   const t = { from: st.me, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) }; if (tx.to) t.to = tx.to;
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // fails here, before signing, if the transaction would fail
-  say('Confirm it in your wallet.', false, true);
+  say(note + 'Confirm it in your wallet.', false, true);
   const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });
-  say('Sent. Waiting for PulseChain to confirm, usually 10 to 30 seconds…');
+  say(note + 'Sent. Waiting for PulseChain to confirm, usually 10 to 30 seconds…');
   for (let i = 0; i < 120; i++) {
     await P.sleep(2500); let r = null; try { r = await rpc('eth_getTransactionReceipt', [hash]); } catch {}
     if (r) { if (BigInt(r.status) !== 1n) throw new Error('The transaction failed on PulseChain'); return r; }
@@ -163,6 +163,7 @@ function oldStep() {
   const ours = o.people.filter(x => mine.includes(x.a)), others = o.people.filter(x => !mine.includes(x.a)), sum = (l, k) => l.reduce((t, x) => t + x[k], 0n);
   const owed = sum(o.people, 'owed'), short = owed > o.left ? owed - o.left + E18 : 0n, me = o.people.find(x => same(x.a, st.me));
   const need = own ? null : p(gone ? 'Nobody controls this contract any more.' : ['Connect the staking owner, ', link(o.owner), ', to use this.']);
+  const due = others.filter(x => x.owed >= E18).sort((x, y) => x.owed < y.owed ? -1 : 1); // smallest first
   const blocking = ours.filter(x => x.staked > 0n), settled = stopped && !blocking.length && !short && o.complete && !o.paused, spare = o.left > owed + E18 ? o.left - owed - E18 : 0n, extra = settled && spare > 1000n * E18, ready = settled && !extra;
   return step(1, 'Close down the old staking contract', gone, p('This makes sure everyone else gets what they earned, then removes the power to withdraw their PRGX.'),
     o.complete ? null : p('Not every staker could be identified, so the totals below may be too low. The last two actions stay locked.', 'note'),
@@ -173,6 +174,18 @@ function oldStep() {
     task('Top up what other people are owed', [p(`${others.length} other wallet${others.length === 1 ? '' : 's'} earned ${fmt(sum(others, 'owed'))} PRGX. The pool has ${fmt(o.left)}.`), short ? p(`${fmt(short)} PRGX short${ours.length ? ', counting your own wallets above' : ''}.`, 'no') : p('Everyone can be paid.', 'ok')],
       short ? button(`Pay in ${fmt(short)} PRGX`, () => run('Topping up', async () => { await approve(A.PRGX, A.STAKING, short); await send({ to: A.STAKING, data: call('depositRewards(uint256)', short) }); }), !st.me || !stopped || !!blocking.length || !o.complete || st.bal < short) : null,
       short && (!stopped || blocking.length) ? p('Do the steps above first, or this amount will be wrong.', 'no') : short && st.me && st.bal < short ? p(`This wallet has ${fmt(st.bal)} PRGX.`, 'no') : null),
+    gone ? null : task('Pay everyone’s rewards', !due.length ? p('Nobody else is waiting for rewards of 1 PRGX or more.', 'ok') : [p(`Sends each wallet the rewards it earned, straight from the pool. Your wallet asks you once per person, ${due.length} in all, and you can stop at any point. Their stakes stay where they are, for them to take out.`), el('ul', {}, due.map(x => el('li', {}, link(x.a), ` ${fmt(x.owed)} PRGX`)))],
+      due.length ? button(due.length === 1 ? 'Pay 1 wallet' : `Pay ${due.length} wallets`, () => run('Paying rewards', async () => {
+        let n = 0, total = 0n;
+        for (const x of due) {
+          const tag = `Paying ${n + 1} of ${due.length}, ${x.a.slice(0, 6)}…${x.a.slice(-4)}. `; say(tag + 'Checking…');
+          const had = await read(A.PRGX, 'balanceOf(address)', x.a);
+          try { await send({ to: A.STAKING, data: call('claimRewardFor(address)', x.a) }, tag); } catch (e) { throw new Error(`${n} of ${due.length} paid, then it stopped. ${plain(e)}`); }
+          const got = await read(A.PRGX, 'balanceOf(address)', x.a); n++; if (got > had) total += got - had;
+        }
+        return `Paid ${n} wallet${n === 1 ? '' : 's'}, ${fmt(total)} PRGX in all.`;
+      }), !own || !stopped || !!blocking.length || !!short || !o.complete || o.paused || !st.sure.pay) : null,
+      due.length ? (!stopped || blocking.length || short || o.paused ? p('Finish the steps above first.', 'no') : own ? sure('pay', 'None of these wallets is mine. I checked the list') : need) : null),
     gone ? null : task('Take back the extra', !settled ? p('Shows here once the steps above are done.') : extra ? p(`${fmt(spare)} PRGX is more than anyone is owed. Take it back first, because it would be locked here for good once you give up control.`, 'no') : p('Nothing extra is left in the pool.', 'ok'),
       extra ? button(`Take back ${fmt(spare)} PRGX`, () => run('Taking back the extra', async () => {
         await loadOld(); const n = st.old, due = n.people.reduce((t, x) => t + x.owed, 0n) + E18; // read it again right before sending
