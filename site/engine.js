@@ -402,7 +402,7 @@ async function livePools() {
   return POOLS.filter(p => p.pair);
 }
 async function pools(user) {
-  const POOLS = await livePools();
+  const POOLS = await livePools(); await findContracts().catch(() => {}); // the pools still work if the search fails
   const u = user || A.DEAD, per = 7;
   const [r, pls, prices, plsHeld] = await Promise.all([
     multi(POOLS.flatMap(p => [[p.pair, call('getReserves()')], [p.pair, call('totalSupply()')], [p.pair, call('token0()')], [p.pair, call('balanceOf(address)', u)], [p.coin, call('balanceOf(address)', u)], [A.PRGX, call('balanceOf(address)', u)], [p.pair, call('allowance(address,address)', u, V2)]])),
@@ -424,8 +424,49 @@ async function pools(user) {
   return list;
 }
 
-/* Joining with one token. ZAP: address of the deployed PurgeXZap contract. While null, the option is hidden. */
+/* Joining with one token. ZAP: address of the deployed PurgeXZap contract. While null, the site looks for one that the owner's wallet deployed. */
 const ZAP = null;
+/* Finding the owner's contracts. An address made by a wallet follows from the wallet and its transaction number, so nobody else can put a contract there,
+   and the code must match the fingerprint of the contracts in this repo. So a deployment switches itself on without a new upload. */
+const OWNER = '0x8544b3d5aa336dfc9290be50defcb69593d6eec7', FROM_NONCE = 280, SPAN = 160;
+const PRINT = {"zap":[5684,"0xb8ddd2334be069b1a2a45d957532d8745241a3142e9fa793b659223e00d2fa87"],"farm":[4528,"0xae74bcb9d389228a222ecde14ff0a6df2113264bcbb8f46e05a5104b04582bd7"]};
+const hexBytes = h => Uint8Array.from(h.match(/../g) || [], x => parseInt(x, 16));
+function madeAt(from, nonce) {
+  let n = nonce ? nonce.toString(16) : ''; if (n.length % 2) n = '0' + n;
+  const enc = !nonce ? '80' : nonce < 128 ? n : (128 + n.length / 2).toString(16) + n;
+  return '0x' + keccak(hexBytes((192 + 21 + enc.length / 2).toString(16) + '94' + from.slice(2) + enc)).slice(24);
+}
+let finding = null;
+function findContracts(again) {
+  if (!finding || again) finding = (async () => {
+    const count = Number(BigInt(await rpc('eth_getTransactionCount', [OWNER, 'latest']))), at = [];
+    for (let n = FROM_NONCE; n < Math.min(count, FROM_NONCE + SPAN); n++) at.push(madeAt(OWNER, n));
+    const got = await rpcBatch(at.map(a => ['eth_getCode', [a, 'latest']])), out = { zap: null, farms: {} };
+    const is = (hex, kind, known) => { let c = hex.slice(2); if (c.length / 2 !== PRINT[kind][0]) return false; for (const k of known) c = c.replaceAll(w(k), w(0)); return '0x' + keccak(hexBytes(c)) === PRINT[kind][1]; };
+    for (let i = 0; i < at.length; i++) {
+      const code = got[i].ok && got[i].data; if (!code || code === '0x') continue;
+      if (is(code, 'zap', [A.PRGX, A.WPLS, ROUTERS[1].factory, V2])) { out.zap = at[i]; continue; }
+      for (const p of POOLS) if (p.pair && is(code, 'farm', [p.pair, A.PRGX])) {
+        const r = await multi([[at[i], call('stakingToken()')], [at[i], call('periodFinish()')]]), old = out.farms[p.id];
+        if (r.every(x => x.ok) && asAddr(r[0].data) === p.pair && (!old || num(r[1].data) > 0n || !old.funded)) out.farms[p.id] = { at: at[i], funded: num(r[1].data) > 0n }; // newest one with rewards wins
+      }
+    }
+    if (!root.PX.ZAP && out.zap) root.PX.ZAP = out.zap;
+    for (const p of POOLS) if (!p.farm && out.farms[p.id]) p.farm = out.farms[p.id].at;
+    return out;
+  })().catch(e => { finding = null; throw e; });
+  return finding;
+}
+// Yearly rates as fractions. Rewards and half of every pool share are both PRGX, so no dollar price is needed.
+const yearly = (p, extra = 0n) => { const lp = (p.farmAll || 0n) + extra; if (!p.farm || !lp || p.finish * 1000 <= Date.now()) return null; return Number(p.rate) * 31536000 / (2 * Number(p.prgx) * Number(lp) / Number(p.supply)); };
+const feeCache = {};
+// PulseX V2 takes 0.29% of each trade and leaves 0.22% with the pool.
+function feeYearly(p) {
+  return feeCache[p.id] || (feeCache[p.id] = getJson(`https://api.geckoterminal.com/api/v2/networks/pulsechain/pools/${p.pair}/ohlcv/day?limit=90&currency=usd`).then(j => {
+    const l = j && j.data && j.data.attributes && j.data.attributes.ohlcv_list; if (!l || !l.length || !p.usd) return null;
+    const from = Date.now() / 1000 - 90 * 86400; return l.filter(x => x[0] > from).reduce((s, x) => s + x[5], 0) * 0.0022 * 365 / 90 / (p.usd * 2);
+  }).catch(() => null));
+}
 function sqrt(n) { if (n < 2n) return n; let x = 1n << BigInt((n.toString(2).length + 1) >> 1); for (;;) { const y = (x + n / x) >> 1n; if (y >= x) return x; x = y; } }
 // Mirrors PurgeXZap.swapAmount and PulseX's own share maths. `loss` is what the swap costs you against a perfectly balanced deposit.
 async function zapQuote(p, pay, amount) {
@@ -484,5 +525,5 @@ async function firstAccount(p) {
 }
 // Stop only if the wallet names other accounts. Some wallets answer with an empty list; the sender is in the transaction, so they still check it.
 const accountMoved = (answer, from) => { const l = asList(answer); return l.length > 0 && !l.includes(from.toLowerCase()); };
-root.PX = { walletList, firstAccount, accountMoved, SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+root.PX = { findContracts, yearly, feeYearly, OWNER, walletList, firstAccount, accountMoved, SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

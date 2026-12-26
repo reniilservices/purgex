@@ -149,6 +149,7 @@ button.bin:hover svg { transform: scale(1.04); }
 .pool-tab { font: inherit; color: #fff; text-align: left; background: var(--lift); border: 3px solid var(--line); border-radius: 6px; padding: 14px 16px; cursor: pointer; display: grid; align-content: start; }
 .pool-tab b { font-weight: 800; font-size: 1.12rem; }
 .pool-tab span { color: var(--haze); font-size: .95rem; }
+.pool-tab .apr { color: #fff; font-weight: 700; }
 .pool-tab .have { color: #fff; font-weight: 600; }
 .pool-tab[aria-pressed=true] { border-color: var(--blue); }
 #pools-body > .note { color: var(--ink); }

@@ -16,7 +16,7 @@ Checks a PulseChain wallet, tests which tokens can really be sold, and swaps the
 
 The settings are in `site/engine.js`, and the setup page writes them out for you:
 
-- `ZAP`: address of `PurgeXZap`. While it is `null`, "Use one coin" is hidden.
+- `ZAP`: address of the `PurgeXZap`. While it and a pool's `farm` are `null`, the site looks for contracts that the owner's wallet deployed, checks their code against `PRINT`, and uses them.
 - `farm` on each entry in `POOLS`: address of that pool's `PurgeXRewards`. While it is `null`, no extra rewards are shown.
 
 To publish the source on the explorer, choose "Standard JSON input" with solc 0.8.24 and upload the file from `contracts/verify/`.

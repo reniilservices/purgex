@@ -145,6 +145,8 @@ async function load() {
   $('connect').textContent = st.me ? st.me.slice(0, 6) + '…' + st.me.slice(-4) : 'Connect wallet';
   try {
     KINDS = ['zap', ...(await P.livePools()).map(p => p.id)];
+    const seen = await P.findContracts(true).catch(() => null); // what the site itself finds, so nothing gets deployed twice
+    if (seen) { if (seen.zap) saved.zap = seen.zap; for (const k in seen.farms) saved.farms[k] = seen.farms[k].at; save(); }
     await Promise.all([loadNew(), loadOld(), loadTreasury(), (async () => { st.bal = st.me ? await read(A.PRGX, 'balanceOf(address)', st.me) : 0n; })(), ...KINDS.map(async k => { st.chk[k] = addrFor(k) ? await check(k, addrFor(k)) : null; })]);
   } catch (e) { say(plain(e) + '. Reload the page to try again.', true); }
   draw();
@@ -269,13 +271,13 @@ function treasuryStep() {
 function lastStep() {
   const q = k => st.chk[k] && st.chk[k].ok ? `'${addrFor(k)}'` : 'null', any = KINDS.some(k => st.chk[k] && st.chk[k].ok);
   const text = `ZAP = ${q('zap')}\n` + P.POOLS.map(x => `${x.id} pool farm = ${q(x.id)}`).join('\n');
-  return step(4, 'Switch them on', false, p('Copy these settings and send them to Claude, or put them into site/engine.js yourself. The site uses a contract only once its address is there.'), el('pre', {}, text), el('div', { className: 'row' }, button('Copy settings', async () => { try { await navigator.clipboard.writeText(text); say('Copied.'); } catch { say('Select the text and copy it by hand.', true); } }, !any)));
+  return step(4, 'Contracts in use', false, p('Nothing to do here if you deployed with the wallet above. These are the contracts found so far, in case you want to keep a note of them.'), el('pre', {}, text), el('div', { className: 'row' }, button('Copy settings', async () => { try { await navigator.clipboard.writeText(text); say('Copied.'); } catch { say('Select the text and copy it by hand.', true); } }, !any)));
 }
 function draw() {
   if (!st.old || !st.tre) { $('steps').replaceChildren(el('p', {}, 'Reading the contracts…')); return; }
   $('role').textContent = !st.me ? '' : [same(st.old.owner, st.me) && 'Staking owner', st.tre.isSigner && 'Treasury signer'].filter(Boolean).join(', ') || 'No special role';
   $('steps').replaceChildren(oldStep(),
-    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && st.chk.stake && st.chk.stake.ok, p('None of these has been audited. Start with small amounts. The first two are the ones to do now.'), p('Hold off on pool rewards until all the large PRGX holdings are settled. They invite people to add money that a big sale could take.', 'note'), KINDS.map(deployRow), newPool()),
+    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && KINDS.some(k => k !== 'zap' && st.chk[k] && st.chk[k].ok), p(['Deploy with the wallet ', link(P.OWNER), '. The site looks for contracts from that wallet and switches them on by itself, usually within a minute of a page reload.']), st.me && !same(st.me, P.OWNER) ? p('You are connected with a different wallet. Contracts deployed from it will not switch on.', 'no') : null, p('None of these has been audited, so start with small amounts. Rewards you add cannot be taken back.'), KINDS.map(deployRow), newPool()),
     treasuryStep(), lastStep());
 }
 $('connect').addEventListener('click', () => st.me ? openWallet() : openWallets());

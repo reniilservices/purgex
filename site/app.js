@@ -535,7 +535,7 @@ async function doSwap() {
 const out_ = h => out(`${SCAN}/tx/${h}`, 'View');
 
 /* ---------- pools ---------- */
-const pl = { one: !!P.ZAP, pay: 'PLS', inOne: '', quote: null, list: null, id: 'PLS', msg: null, busy: false, inA: '', inB: '' };
+const pl = { one: true, pay: 'PLS', inOne: '', quote: null, list: null, id: 'PLS', msg: null, busy: false, inA: '', inB: '' };
 const parse = (s, dec) => { const m = /^(\d*)(?:\.(\d*))?$/.exec(String(s).replace(/,/g, '').trim()); return m && (m[1] || m[2]) ? BigInt(m[1] || 0) * 10n ** BigInt(dec) + BigInt((m[2] || '').slice(0, dec).padEnd(dec, '0') || 0) : null; };
 const exact = (v, dec) => { const s = v.toString().padStart(dec + 1, '0'), f = s.slice(-dec).replace(/0+$/, ''); return s.slice(0, -dec) + (f ? '.' + f : ''); };
 const deadline = () => Math.floor(Date.now() / 1000) + 1200;
@@ -599,10 +599,11 @@ async function zapInto(p, sym, v, seen) {
   if (q.share < less(seen)) throw new Error('The price moved. Check the new numbers and try again');
   return send({ to: P.ZAP, value: sym === 'PLS' ? v : 0n, data: call('zap(address,address,uint256,uint256,uint256)', p.coin, token, sym === 'PLS' ? 0n : v, less(q.share), deadline()) });
 }
+const rate = x => x === null ? '' : x >= 10 ? 'over 1,000%' : (x * 100).toFixed(x < .1 ? 1 : 0) + '%';
 function drawPools() {
   const box = $('pools-body'), list = pl.list, p = list.find(x => x.id === pl.id), on = !!state.account;
   const cards = el('div', { className: 'pool-tabs', role: 'group', 'aria-label': 'Pools' }, list.map(x => el('button', { type: 'button', className: 'pool-tab', 'aria-pressed': String(x.id === p.id), disabled: pl.busy, on: { click: () => { pl.id = x.id; pl.msg = null; pl.quote = null; pl.inA = pl.inB = pl.inOne = ''; drawPools(); } } },
-    el('b', {}, `PRGX + ${x.id}`), el('span', {}, x.usd === null ? `${amount(x.other, x.dec)} ${x.id}` : `${money(x.usd * 2)} in the pool`), x.lp + x.staked > 0n ? el('span', { className: 'have' }, 'You have a share') : null)));
+    el('b', {}, `PRGX + ${x.id}`), el('span', {}, x.usd === null ? `${amount(x.other, x.dec)} ${x.id}` : `${money(x.usd * 2)} in the pool`), P.yearly(x) !== null ? el('span', { className: 'apr' }, `${rate(P.yearly(x))} APR in PRGX`) : x.farm && x.finish * 1000 > Date.now() ? el('span', { className: 'apr' }, 'PRGX rewards on') : null, x.lp + x.staked > 0n ? el('span', { className: 'have' }, 'You have a share') : null)));
   const share = lp => [p.prgx * lp / p.supply, p.other * lp / p.supply];
   const keep = p.native ? 1500n * E18 : 0n, maxCoin = p.coinBal > keep ? p.coinBal - keep : 0n; // leave PLS for network fees
   let left;
@@ -623,12 +624,15 @@ function drawPools() {
       pl.msg ? el('p', { className: 'hint' + (pl.msg[1] ? ' bad' : ''), role: 'status' }, pl.msg[0]) : null);
   }
   const mine = p.lp + p.staked, [sp, so] = share(mine), live = p.farm && p.finish * 1000 > Date.now() && p.rate > 0n;
+  const fees = el('p', { className: 'hint' }); P.feeYearly(p).then(x => { if (x !== null) fees.textContent = `Fees alone: about ${rate(x)} a year, going by the last 90 days of trading.`; });
+  const now = live ? P.yearly(p) : null, join = live && p.lp > 0n ? P.yearly(p, p.lp) : null;
   const right = el('div', { className: 'panel' }, el('h2', {}, 'Your share'), !on ? el('p', {}, 'Nothing to show until you connect.') : mine === 0n ? el('p', {}, 'You have no share of this pool yet.') : [
     el('dl', { className: 'sums' }, el('dt', {}, 'Worth right now'), el('dd', {}, `${amount(sp)} PRGX`), el('dt', {}, ''), el('dd', {}, `${amount(so, p.dec)} ${p.id}`), el('dt', {}, 'Share of the pool'), el('dd', {}, (Number(mine) / Number(p.supply) * 100).toFixed(2) + '%')),
     p.lp > 0n ? el('div', { className: 'row' }, [25n, 50n, 100n].map(n => el('button', { className: 'btn ghost', type: 'button', disabled: pl.busy, on: { click: () => poolAct(`Removing ${n}%`, () => removeFrom(p, p.lp * n / 100n)) } }, `Remove ${n}%`))) : null],
-    el('h2', {}, 'Rewards'), el('p', {}, 'Every trade in this pool pays a 0.29% fee, and most of it goes to people with a share. It builds up inside your share by itself.'),
+    el('h2', {}, 'Rewards'), el('p', {}, 'Every trade in this pool pays a 0.29% fee, and most of it goes to people with a share. It builds up inside your share by itself.'), fees,
     !p.farm ? el('p', { className: 'hint' }, 'There are no extra PRGX rewards for this pool at the moment.') : [
-      el('dl', { className: 'sums' }, el('dt', {}, 'Extra PRGX a day, shared by everyone staked'), el('dd', {}, live ? amount(p.rate * 86400n) : 'Finished'), live ? [el('dt', {}, 'Runs until'), el('dd', {}, new Date(p.finish * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }))] : [], el('dt', {}, 'You have earned'), el('dd', {}, amount(p.earned) + ' PRGX')),
+      el('dl', { className: 'sums' }, live ? [el('dt', {}, 'Reward rate now'), el('dd', { className: 'big' }, now === null ? 'Nobody is earning yet' : rate(now) + ' APR')] : [], join !== null ? [el('dt', {}, 'If you stake your share'), el('dd', {}, rate(join) + ' APR')] : [], el('dt', {}, 'Extra PRGX a day, shared by everyone staked'), el('dd', {}, live ? amount(p.rate * 86400n) : 'Finished'), live ? [el('dt', {}, 'Runs until'), el('dd', {}, new Date(p.finish * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }))] : [], el('dt', {}, 'You have earned'), el('dd', {}, amount(p.earned) + ' PRGX')),
+      live ? el('p', { className: 'hint' }, 'APR is the yearly rate at this moment. It drops as more people stake and it is paid in PRGX, whose price can fall.') : null,
       on ? el('div', { className: 'row' }, p.lp > 0n && live ? el('button', { className: 'btn', type: 'button', disabled: pl.busy, on: { click: () => poolAct('Staking your share', async () => { await approve(p.pair, p.farm, p.lp); await send({ to: p.farm, data: call('stake(uint256)', p.lp) }); }) } }, 'Stake share for PRGX') : null,
         p.earned > 0n ? el('button', { className: 'btn ghost', type: 'button', disabled: pl.busy, on: { click: () => poolAct('Claiming PRGX', () => send({ to: p.farm, data: call('getReward()') })) } }, 'Claim PRGX') : null,
         p.staked > 0n ? el('button', { className: 'btn ghost', type: 'button', disabled: pl.busy, on: { click: () => poolAct('Unstaking your share', () => send({ to: p.farm, data: call('withdraw(uint256)', p.staked) })) } }, 'Unstake share') : null) : null]);
