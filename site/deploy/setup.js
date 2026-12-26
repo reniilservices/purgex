@@ -37,7 +37,7 @@ const plain = e => rejected(e) ? 'Cancelled. Nothing was sent.' : errText(e).rep
 let nudge = 0;
 function say(t, bad, asking) {
   clearTimeout(nudge); $('msg').hidden = !t; $('msg').textContent = t || '';
-  if (asking) nudge = setTimeout(() => { $('msg').textContent = t + ' No wallet window? Click the wallet’s icon in your browser and look for a waiting request. If there is none, reload this page and try again. Nothing is sent until you confirm.'; }, 15000);
+  if (asking) nudge = setTimeout(() => { $('msg').textContent = t + ' No wallet window? Click the wallet’s icon in your browser and look for a waiting request. If there is none, reload this page and try again, or use the same account in MetaMask. Nothing is sent until you confirm.'; }, 15000);
   $('msg').classList.toggle('bad', !!bad); }
 async function onChain(p) {
   if (BigInt(await ask(p, 'eth_chainId')) === 369n) return;
@@ -56,13 +56,13 @@ function openWallet() {
 }
 function openWallets() {
   $('wt').textContent = 'Choose a wallet';
-  const list = [...wallets.values()]; if (!list.length && window.ethereum) list.push({ info: { name: 'Browser wallet' }, provider: window.ethereum });
-  $('wallet-list').replaceChildren(...(list.length ? list.map(x => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(x.provider) } }, x.info.name)) : [el('p', {}, 'No wallet found in this browser.')]));
+  const list = P.walletList(wallets);
+  $('wallet-list').replaceChildren(...(list.length ? list.map(x => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(x.provider) } }, x.name)) : [el('p', {}, 'No wallet found in this browser.')]));
   if (!$('wallets').open) $('wallets').showModal();
 }
 async function connect(p) {
   try {
-    const [a] = await p.request({ method: 'eth_requestAccounts' }); await onChain(p);
+    const a = await P.firstAccount(p); await onChain(p);
     if (!heard.has(p) && p.on) { heard.add(p); p.on('accountsChanged', l => { if (st.provider !== p) return; st.me = l[0] ? l[0].toLowerCase() : null; st.sure = {}; load(); }); }
     st.provider = p; st.me = a.toLowerCase(); $('wallets').close(); say(''); await load();
   } catch (e) { $('wallet-list').append(el('p', { className: 'hint bad' }, plain(e))); }
@@ -70,11 +70,11 @@ async function connect(p) {
 async function send(tx, note = '') {
   const p = st.provider; if (!p) throw new Error('Connect your wallet first');
   await onChain(p);
-  const [now] = await ask(p, 'eth_accounts'); if (!same(now, st.me)) throw new Error('The connected account changed. Try again');
+  if (P.accountMoved(await ask(p, 'eth_accounts'), st.me)) throw new Error('The connected account changed. Try again');
   const t = { from: st.me, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) }; if (tx.to) t.to = tx.to;
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // fails here, before signing, if the transaction would fail
   say(note + 'Confirm it in your wallet.', false, true);
-  const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });
+  const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, chainId: '0x171', gas: '0x' + (gas * 15n / 10n).toString(16) }] });
   say(note + 'Sent. Waiting for PulseChain to confirm, usually 10 to 30 seconds…');
   for (let i = 0; i < 120; i++) {
     await P.sleep(2500); let r = null; try { r = await rpc('eth_getTransactionReceipt', [hash]); } catch {}

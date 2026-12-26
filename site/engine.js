@@ -468,5 +468,21 @@ async function history() {
   return l.map(x => ({ t: x[0] * 1000, price: x[4], volume: x[5] })).sort((a, b) => a.t - b.t);
 }
 
-root.PX = { SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+/* Wallet differences, kept in one place for the site and the setup page. */
+// Internet Money can announce itself a second time as "MetaMask". Show each wallet once, under its real name.
+function walletList(map) {
+  const out = [];
+  for (const w of map.values()) { const im = !!w.provider._isInternetMoney; if (im && out.some(x => x.im)) continue; out.push({ im, name: im ? 'Internet Money' : w.info.name, icon: w.info.icon, provider: w.provider }); }
+  if (!out.length && root.ethereum) out.push({ im: !!root.ethereum._isInternetMoney, name: 'Browser wallet', provider: root.ethereum });
+  return out;
+}
+const asList = r => (Array.isArray(r) ? r : []).filter(a => typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a)).map(a => a.toLowerCase());
+async function firstAccount(p) {
+  const got = asList(await p.request({ method: 'eth_requestAccounts' })), a = got[0] || asList(await p.request({ method: 'eth_accounts' }))[0];
+  if (!a) throw new Error('The wallet connected but gave no address. Unlock it, choose an account and try again');
+  return a;
+}
+// Stop only if the wallet names other accounts. Some wallets answer with an empty list; the sender is in the transaction, so they still check it.
+const accountMoved = (answer, from) => { const l = asList(answer); return l.length > 0 && !l.includes(from.toLowerCase()); };
+root.PX = { walletList, firstAccount, accountMoved, SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);

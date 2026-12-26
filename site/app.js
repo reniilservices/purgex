@@ -241,9 +241,8 @@ function disconnect() {
 }
 function openWallets() {
   $('wallets-title').textContent = 'Choose a wallet';
-  const list = [...wallets.values()];
-  if (!list.length && window.ethereum) list.push({ info: { name: 'Browser wallet' }, provider: window.ethereum });
-  $('wallet-list').replaceChildren(...(list.length ? list.map(w => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(w.provider) } }, w.info.icon && /^data:image\//.test(w.info.icon) ? el('img', { src: w.info.icon, alt: '' }) : null, w.info.name))
+  const list = P.walletList(wallets);
+  $('wallet-list').replaceChildren(...(list.length ? list.map(w => el('button', { className: 'wallet', type: 'button', on: { click: () => connect(w.provider) } }, w.icon && /^data:image\//.test(w.icon) ? el('img', { src: w.icon, alt: '' }) : null, w.name))
     : [el('p', {}, 'No wallet found in this browser. On a computer, install a wallet extension. On a phone, open this site inside your wallet app.'), el('a', { className: 'wallet', href: 'https://metamask.app.link/dapp/' + location.host }, 'Open in MetaMask app')]));
   if (!$('wallets').open) $('wallets').showModal();
 }
@@ -258,7 +257,7 @@ async function onChain(p) {
 }
 async function connect(p) {
   try {
-    const [a] = await p.request({ method: 'eth_requestAccounts' });
+    const a = await P.firstAccount(p);
     await onChain(p);
     if (!heard.has(p) && p.on) { heard.add(p); p.on('accountsChanged', l => { if (state.provider !== p) return; state.account = l[0] ? l[0].toLowerCase() : null; accountChanged(); }); }
     state.provider = p; state.account = a.toLowerCase(); $('wallets').close(); accountChanged();
@@ -303,7 +302,7 @@ function drawTx() {
   const t = tx, stage = t.end || (t.sent ? 'sent' : 'wait'), secs = t.sent ? Math.floor((Date.now() - t.sent) / 1000) : 0;
   $('tx').dataset.stage = stage; $('tx-title').textContent = t.title;
   $('tx-body').replaceChildren(el('ul', { className: 'steps' }, t.rows.map((x, i) => el('li', { className: x.st }, el('i', { 'aria-hidden': 'true' }), el('div', {}, x.text, el('small', {}, x.sub, i === t.at && secs > 2 ? ` ${secs} seconds so far.` : '', x.hash ? [' ', out(`${SCAN}/tx/${x.hash}`, 'View')] : null))))),
-    ...(t.asked && Date.now() - t.asked > 15000 ? [el('p', { className: 'note' }, 'No wallet window? Click the wallet’s icon in your browser and look for a waiting request. If there is none, reload this page and try again. Nothing is sent until you confirm.')] : []),
+    ...(t.asked && Date.now() - t.asked > 15000 ? [el('p', { className: 'note' }, 'No wallet window? Click the wallet’s icon in your browser and look for a waiting request. If there is none, reload this page and try again, or use the same account in MetaMask. Nothing is sent until you confirm.')] : []),
     ...(t.note ? [el('p', { className: 'note' }, t.note)] : []), ...(stage === 'sent' ? [el('p', { className: 'hint' }, 'You can hide this. The transaction carries on, but keep the page open.')] : []));
   const say = t.rows[t.at].text + '. ' + (t.end ? t.title : t.rows[t.at].sub); if ($('tx-say').textContent !== say) $('tx-say').textContent = say; // read aloud once per change, not every second
   $('tx-close').textContent = !t.end ? 'Hide' : t.end === 'ok' ? 'Done' : 'Close'; $('tx-close').className = 'btn wide' + (t.end === 'ok' ? '' : ' ghost');
@@ -313,12 +312,11 @@ async function send(tx) {
   const p = state.provider, from = state.account;
   txRow('now', 'Checking it will work');
   await onChain(p);
-  const [now] = await ask(p, 'eth_accounts');
-  if (!now || now.toLowerCase() !== from) throw new Error('The connected account changed');
+  if (P.accountMoved(await ask(p, 'eth_accounts'), from)) throw new Error('The connected account changed');
   const t = { from, to: tx.to, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) };
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // also catches a transaction that would fail
   txRow('now', 'Confirm it in your wallet');
-  const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });
+  const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, chainId: '0x171', gas: '0x' + (gas * 15n / 10n).toString(16) }] });
   txRow('now', 'Sent. PulseChain is processing it, usually in 10 to 30 seconds.', hash);
   for (let i = 0; i < 120; i++) {
     await P.sleep(2500);
