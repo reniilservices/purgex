@@ -33,7 +33,12 @@ const rejected = e => e && (e.code === 4001 || /reject|denied|cancel/i.test(e.me
 const ask = (p, method) => Promise.race([p.request({ method }), P.sleep(12000).then(() => { throw new Error('Your wallet is not answering. Reload this page, unlock the wallet and connect again'); })]);
 const errText = e => { const m = e && (e.shortMessage || (e.data && (e.data.message || (e.data.originalError && e.data.originalError.message))) || e.message) || (typeof e === 'string' ? e : ''); return e && e.code === -32002 ? 'Your wallet already has a request open. Open the wallet and answer it first' : String(m || (e && e.code ? `The wallet gave error ${e.code}` : '')); };
 const plain = e => rejected(e) ? 'Cancelled. Nothing was sent.' : errText(e).replace(/execution reverted:?\s*/i, '').slice(0, 180) || 'The transaction would fail';
-function say(t, bad) { $('msg').hidden = !t; $('msg').textContent = t || ''; $('msg').classList.toggle('bad', !!bad); }
+// The message bar stays in view at the bottom of the window. While the wallet is asked to sign, it adds a hint after 15 seconds.
+let nudge = 0;
+function say(t, bad, asking) {
+  clearTimeout(nudge); $('msg').hidden = !t; $('msg').textContent = t || '';
+  if (asking) nudge = setTimeout(() => { $('msg').textContent = t + ' No wallet window? Click the wallet’s icon in your browser and look for a waiting request. If there is none, reload this page and try again. Nothing is sent until you confirm.'; }, 15000);
+  $('msg').classList.toggle('bad', !!bad); }
 async function onChain(p) {
   if (BigInt(await ask(p, 'eth_chainId')) === 369n) return;
   await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x171' }] });
@@ -68,8 +73,9 @@ async function send(tx) {
   const [now] = await ask(p, 'eth_accounts'); if (!same(now, st.me)) throw new Error('The connected account changed. Try again');
   const t = { from: st.me, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) }; if (tx.to) t.to = tx.to;
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // fails here, before signing, if the transaction would fail
+  say('Confirm it in your wallet.', false, true);
   const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });
-  say('Waiting for PulseChain to confirm…');
+  say('Sent. Waiting for PulseChain to confirm, usually 10 to 30 seconds…');
   for (let i = 0; i < 120; i++) {
     await P.sleep(2500); let r = null; try { r = await rpc('eth_getTransactionReceipt', [hash]); } catch {}
     if (r) { if (BigInt(r.status) !== 1n) throw new Error('The transaction failed on PulseChain'); return r; }
@@ -79,7 +85,7 @@ async function send(tx) {
 const read = async (to, sig, ...a) => num(await view(to, call(sig, ...a)));
 async function approve(token, spender, v) { if (await read(token, 'allowance(address,address)', st.me, spender) < v) await send({ to: token, data: call('approve(address,uint256)', spender, v) }); }
 async function run(label, fn) {
-  if (st.busy) return; st.busy = true; say(label + '. Check your wallet…'); draw();
+  if (st.busy) return; st.busy = true; say(label + ': checking it will work…'); draw();
   let end; try { const r = await fn(); end = [typeof r === 'string' ? r : label + ': done.']; } catch (e) { end = [`${label}: ${plain(e)}`, true]; }
   st.busy = false; st.sure = {}; await load(); say(...end);
 }

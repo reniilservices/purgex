@@ -1,4 +1,8 @@
 #role { margin-right: auto; color: var(--haze); }
+#msg { position: fixed; z-index: 5; left: 50%; bottom: 18px; translate: -50% 0; width: min(720px, calc(100vw - 32px)); margin: 0; padding: 16px 20px; color: var(--ink); background: #fff; border: 3px solid #6b3df0; border-radius: 6px; font-weight: 600; box-shadow: 0 6px 30px #0008; overflow-wrap: anywhere; }
+#msg.bad { color: #a3230f; border-color: #a3230f; }
+#msg[hidden] { display: none; }
+main { padding-bottom: 120px; }
 #steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; }
 .step { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 18px; color: var(--ink); background: var(--paper); border-radius: 6px; padding: 26px; }
 .num { width: 52px; height: 58px; display: grid; place-items: center; font-weight: 900; font-size: 1.4rem; color: #fff; background: var(--pink); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
