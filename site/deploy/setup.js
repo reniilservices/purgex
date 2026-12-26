@@ -29,12 +29,15 @@ const wallets = new Map();
 addEventListener('eip6963:announceProvider', e => wallets.set(e.detail.info.uuid, e.detail));
 dispatchEvent(new Event('eip6963:requestProvider'));
 const rejected = e => e && (e.code === 4001 || /reject|denied|cancel/i.test(e.message || ''));
-const plain = e => rejected(e) ? 'Cancelled. Nothing was sent.' : String(e && e.message || e).replace(/execution reverted:?\s*/i, '').slice(0, 180) || 'The transaction would fail';
+// Quick questions to the wallet. If the extension has lost touch with the page they never come back, so stop waiting and say so.
+const ask = (p, method) => Promise.race([p.request({ method }), P.sleep(12000).then(() => { throw new Error('Your wallet is not answering. Reload this page, unlock the wallet and connect again'); })]);
+const errText = e => { const m = e && (e.shortMessage || (e.data && (e.data.message || (e.data.originalError && e.data.originalError.message))) || e.message) || (typeof e === 'string' ? e : ''); return e && e.code === -32002 ? 'Your wallet already has a request open. Open the wallet and answer it first' : String(m || (e && e.code ? `The wallet gave error ${e.code}` : '')); };
+const plain = e => rejected(e) ? 'Cancelled. Nothing was sent.' : errText(e).replace(/execution reverted:?\s*/i, '').slice(0, 180) || 'The transaction would fail';
 function say(t, bad) { $('msg').hidden = !t; $('msg').textContent = t || ''; $('msg').classList.toggle('bad', !!bad); }
 async function onChain(p) {
-  if (BigInt(await p.request({ method: 'eth_chainId' })) === 369n) return;
+  if (BigInt(await ask(p, 'eth_chainId')) === 369n) return;
   await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x171' }] });
-  if (BigInt(await p.request({ method: 'eth_chainId' })) !== 369n) throw new Error('Switch your wallet to PulseChain first');
+  if (BigInt(await ask(p, 'eth_chainId')) !== 369n) throw new Error('Switch your wallet to PulseChain first');
 }
 const heard = new WeakSet();
 function openWallet() {
@@ -62,7 +65,7 @@ async function connect(p) {
 async function send(tx) {
   const p = st.provider; if (!p) throw new Error('Connect your wallet first');
   await onChain(p);
-  const [now] = await p.request({ method: 'eth_accounts' }); if (!same(now, st.me)) throw new Error('The connected account changed. Try again');
+  const [now] = await ask(p, 'eth_accounts'); if (!same(now, st.me)) throw new Error('The connected account changed. Try again');
   const t = { from: st.me, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) }; if (tx.to) t.to = tx.to;
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // fails here, before signing, if the transaction would fail
   const hash = await p.request({ method: 'eth_sendTransaction', params: [{ ...t, gas: '0x' + (gas * 15n / 10n).toString(16) }] });

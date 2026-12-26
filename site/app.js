@@ -248,13 +248,13 @@ function openWallets() {
   if (!$('wallets').open) $('wallets').showModal();
 }
 async function onChain(p) {
-  if (BigInt(await p.request({ method: 'eth_chainId' })) === 369n) return;
+  if (BigInt(await ask(p, 'eth_chainId')) === 369n) return;
   try { await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: CHAIN }] }); }
   catch (e) {
     if (rejected(e)) throw e;
     await p.request({ method: 'wallet_addEthereumChain', params: [{ chainId: CHAIN, chainName: 'PulseChain', nativeCurrency: { name: 'Pulse', symbol: 'PLS', decimals: 18 }, rpcUrls: ['https://rpc.pulsechain.com'], blockExplorerUrls: [SCAN] }] });
   }
-  if (BigInt(await p.request({ method: 'eth_chainId' })) !== 369n) throw new Error('Switch your wallet to PulseChain first');
+  if (BigInt(await ask(p, 'eth_chainId')) !== 369n) throw new Error('Switch your wallet to PulseChain first');
 }
 async function connect(p) {
   try {
@@ -275,18 +275,21 @@ function accountChanged() {
 }
 
 /* ---------- transactions ---------- */
+// Quick questions to the wallet. If the extension has lost touch with the page they never come back, so stop waiting and say so.
+const ask = (p, method) => Promise.race([p.request({ method }), P.sleep(12000).then(() => { throw new Error('Your wallet is not answering. Reload this page, unlock the wallet and connect again'); })]);
+const errText = e => { const m = e && (e.shortMessage || (e.data && (e.data.message || (e.data.originalError && e.data.originalError.message))) || e.message) || (typeof e === 'string' ? e : ''); return e && e.code === -32002 ? 'Your wallet already has a request open. Open the wallet and answer it first' : String(m || (e && e.code ? `The wallet gave error ${e.code}` : '')); };
 const rejected = e => e && (e.code === 4001 || /reject|denied|cancel/i.test(e.message || ''));
-const plain = e => { const m = String(e && (e.shortMessage || e.message) || e).replace(/execution reverted:?\s*/i, '').trim(); return m ? m.slice(0, 140) : 'The transaction would fail'; };
+const plain = e => { const m = errText(e).replace(/execution reverted:?\s*/i, '').trim(); return m ? m.slice(0, 140) : 'The transaction would fail'; };
 const txError = e => e instanceof Pending ? 'Not confirmed yet. Check the explorer before trying again.' : rejected(e) ? 'Cancelled.' : plain(e);
 /* The progress window: one row per transaction, moved along by send() and approve(). */
 let tx = null;
 const txGoing = () => tx && !tx.end && (drawTx(), $('tx').open || $('tx').showModal(), true);
-const txRow = (st, sub, hash) => { if (!tx || tx.end) return; Object.assign(tx.rows[tx.at], { st, sub, hash: hash || tx.rows[tx.at].hash }); tx.sent = st === 'now' && hash ? Date.now() : 0; drawTx(); };
+const txRow = (st, sub, hash) => { if (!tx || tx.end) return; Object.assign(tx.rows[tx.at], { st, sub, hash: hash || tx.rows[tx.at].hash }); tx.asked = /in your wallet/.test(sub) ? Date.now() : 0; tx.sent = st === 'now' && hash ? Date.now() : 0; drawTx(); };
 async function withTx(title, done, fn) {
   if (txGoing()) throw new Error('Finish the transaction already running first');
   if (state.run && !state.run.done) throw new Error('Wait for the sale on the Sort page to finish first');
   const t = tx = { title, rows: [{ text: title, st: 'now', sub: 'Getting it ready' }], at: 0, sent: 0, end: '' };
-  drawTx(); $('tx').showModal(); const tick = setInterval(() => tx === t && t.sent && drawTx(), 1000);
+  drawTx(); $('tx').showModal(); const tick = setInterval(() => tx === t && (t.sent || t.asked) && drawTx(), 1000);
   try { const got = await fn(); t.end = 'ok'; t.title = typeof got === 'string' ? got : done; return got; }
   catch (e) {
     const row = t.rows[t.at], before = t.rows.slice(0, t.at).some(x => x.st === 'ok'), late = e instanceof Pending;
@@ -294,12 +297,13 @@ async function withTx(title, done, fn) {
     t.end = 'bad'; t.title = late ? 'Still waiting' : rejected(e) ? 'Cancelled' : 'It did not go through';
     if (before && !late) t.note = 'The approval went through but the last step did not. You can try again.';
     throw e;
-  } finally { clearInterval(tick); t.sent = 0; drawTx(); }
+  } finally { clearInterval(tick); t.sent = 0; t.asked = 0; drawTx(); }
 }
 function drawTx() {
   const t = tx, stage = t.end || (t.sent ? 'sent' : 'wait'), secs = t.sent ? Math.floor((Date.now() - t.sent) / 1000) : 0;
   $('tx').dataset.stage = stage; $('tx-title').textContent = t.title;
   $('tx-body').replaceChildren(el('ul', { className: 'steps' }, t.rows.map((x, i) => el('li', { className: x.st }, el('i', { 'aria-hidden': 'true' }), el('div', {}, x.text, el('small', {}, x.sub, i === t.at && secs > 2 ? ` ${secs} seconds so far.` : '', x.hash ? [' ', out(`${SCAN}/tx/${x.hash}`, 'View')] : null))))),
+    ...(t.asked && Date.now() - t.asked > 15000 ? [el('p', { className: 'note' }, 'No wallet window? Click the wallet’s icon in your browser and look for a waiting request. If there is none, reload this page and try again. Nothing is sent until you confirm.')] : []),
     ...(t.note ? [el('p', { className: 'note' }, t.note)] : []), ...(stage === 'sent' ? [el('p', { className: 'hint' }, 'You can hide this. The transaction carries on, but keep the page open.')] : []));
   const say = t.rows[t.at].text + '. ' + (t.end ? t.title : t.rows[t.at].sub); if ($('tx-say').textContent !== say) $('tx-say').textContent = say; // read aloud once per change, not every second
   $('tx-close').textContent = !t.end ? 'Hide' : t.end === 'ok' ? 'Done' : 'Close'; $('tx-close').className = 'btn wide' + (t.end === 'ok' ? '' : ' ghost');
@@ -309,7 +313,7 @@ async function send(tx) {
   const p = state.provider, from = state.account;
   txRow('now', 'Checking it will work');
   await onChain(p);
-  const [now] = await p.request({ method: 'eth_accounts' });
+  const [now] = await ask(p, 'eth_accounts');
   if (!now || now.toLowerCase() !== from) throw new Error('The connected account changed');
   const t = { from, to: tx.to, data: tx.data, value: '0x' + (tx.value || 0n).toString(16) };
   const gas = BigInt(await rpc('eth_estimateGas', [t])); // also catches a transaction that would fail
@@ -467,6 +471,7 @@ function drawStake(busy) {
       el('button', { className: 'btn ghost', type: 'button', disabled: !!busy || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'),
       form('st-in', 'Stake PRGX', j.balance, 'Stake', async v => { await approve(A.PRGX, A.STAKING, v); await send({ to: A.STAKING, data: call('stake(uint256)', v) }); }),
       form('st-out', 'Unstake PRGX', j.mine, 'Unstake', v => send({ to: A.STAKING, data: call('withdraw(uint256)', v) })),
+      j.mine > 0n ? el('button', { className: 'btn', type: 'button', disabled: !!busy, on: { click: act('Unstake everything', 'Everything is unstaked', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, `Unstake all ${amount(j.mine)} PRGX`) : null,
       stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null);
   }
   box.replaceChildren(el('div', { className: 'stake-grid' }, mine, facts));
