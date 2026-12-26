@@ -8,6 +8,7 @@ Checks a PulseChain wallet, tests which tokens can really be sold, and swaps the
 - `contracts/PurgeXZap.sol` joins a PRGX pool with one token.
 - `contracts/PurgeXRewards.sol` pays PRGX to people who stake a pool share.
 
+- `contracts/PurgeXFees.sol` runs swaps and junk sales through the exchanges and keeps 0.3% or 1%. Fees can only become PRGX: half is burned, half goes to the rewards wallet.
 - `site/deploy/` is the owner's setup page, at purgex.xyz/deploy: closes the old staking contract, deploys the new contracts, and runs treasury actions. It is not linked from the site, and the contracts accept only their owners' wallets.
 
 **The contracts are not audited and not deployed.**

@@ -209,6 +209,22 @@ async function loadFees() {
   const r = await P.multi(P.SWAP.map(c => [c.addr, call('balanceOf(address)', a)]));
   st.fees = P.SWAP.map((c, i) => ({ ...c, bal: r[i].ok ? num(r[i].data) : 0n })).filter(c => c.bal > 1n);
 }
+// Tries a real swap on every exchange without sending anything. Before deployment the code is only lent to the simulation.
+async function tryFees(at) {
+  const who = '0x4a09000000000000000000000000000000005f1c', v = 20000n * E18, net = v - v * 30n / 10000n, over = { [who]: { balance: '0x' + (v * 2n).toString(16) } }, done = [];
+  if (!at) { at = '0x' + 'fee5'.repeat(10); over[at] = { code: await rpc('eth_call', [{ from: st.me, data: CODE.PurgeXFees + feeArgs(st.me).map(w).join('') }, 'latest']) }; }
+  const coins = P.SWAP.filter(c => !c.native), q = await P.multi(P.ROUTERS.flatMap(r => coins.map(c => [r.router, call('getAmountsOut(uint256,address[])', net, [A.WPLS, c.addr])])));
+  for (const [i, r] of P.ROUTERS.entries()) {
+    const got = coins.map((c, k) => { const x = q[i * coins.length + k]; return { c, out: x.ok && x.data.length > 130 ? BigInt('0x' + words(x.data).pop()) : 0n }; }).filter(x => x.out > 1000n);
+    if (!got.length) continue; // no pool of ours there right now
+    const { c, out } = got[0], back = num(await rpc('eth_call', [{ from: who, to: at, value: '0x' + v.toString(16), data: P.feesCall(r.router, [A.WPLS, c.addr], 0n, 1n, false) }, 'latest', over]));
+    if (back * 1000n < out * 999n || back > out) throw new Error(`${r.id} paid out ${fmt(back, c.dec)} ${c.sym} where ${fmt(out, c.dec)} was expected`);
+    done.push(r.id);
+  }
+  if (!done.length) throw new Error('No exchange answered. Try again');
+  return done.join(', ');
+}
+const feeArgs = me => [A.PRGX, A.WPLS, ...P.ROUTERS.map(r => r.router), P.OWNER, me];
 function feesBox(own) {
   const a = addrFor('fees'), l = st.fees || [], buy = c => run(c.sym === 'PRGX' ? 'Splitting' : `Buying PRGX with ${c.sym}`, async () => {
     if (c.sym === 'PRGX') { await send({ to: a, data: call('split()') }); return 'Done. Half was burned and half went to the dev wallet.'; }
@@ -222,7 +238,8 @@ function feesBox(own) {
 function deployRow(k) {
   const a = addrFor(k), c = st.chk[k], [title, text] = LABEL[k] || [`Rewards for the PRGX + ${k} pool`, 'Pays extra PRGX to people who lock in their share of this pool. The connected wallet becomes its owner, which can only add rewards.'], good = c && c.ok;
   const deploy = () => run('Deploying', async () => {
-    const args = k === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : k === 'fees' ? [A.PRGX, A.WPLS, ...P.ROUTERS.map(r => r.router), P.OWNER, st.me] : [k === 'stake' ? A.PRGX : poolOf(k).pair, A.PRGX, st.me];
+    const args = k === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : k === 'fees' ? feeArgs(st.me) : [k === 'stake' ? A.PRGX : poolOf(k).pair, A.PRGX, st.me];
+    if (k === 'fees') { say('Testing on the real exchanges first. Nothing is sent…'); say('Tested on ' + await tryFees() + '. Deploying…'); }
     const r = await send({ data: CODE[NAMES[k] || 'PurgeXRewards'] + args.map(w).join('') });
     setAddr(k, r.contractAddress.toLowerCase()); const v = await check(k, r.contractAddress); if (!v.ok) throw new Error('Deployed, but the check failed: ' + v.why);
     return `${title} is live at ${r.contractAddress}`;
@@ -231,7 +248,7 @@ function deployRow(k) {
   const fund = () => run('Adding rewards', async () => { const v = parse(st.form['amt' + k]), d = +st.form.days; if (!v) throw new Error('Enter how much PRGX to add'); if (!(d >= 7 && d <= 365)) throw new Error('Choose between 7 and 365 days'); if (v > st.bal) throw new Error(`This wallet has ${fmt(st.bal)} PRGX`); await approve(A.PRGX, a, v); await send({ to: a, data: call('fund(uint256,uint256)', v, BigInt(Math.round(d * 86400))) }); st.form['amt' + k] = ''; });
   const trial = () => run('Testing', async () => { const g = await rpc('eth_call', [{ from: st.me, to: a, value: '0x' + (1000n * E18).toString(16), data: call('zap(address,address,uint256,uint256,uint256)', A.WPLS, ZERO, 0n, 1n, Math.floor(Date.now() / 1000) + 900) }, 'latest']); if (!num(g)) throw new Error('It returned nothing'); return 'Test passed. It would add 1,000 PLS to the main pool. Nothing was sent.'; });
   return task(title, [p(text), good ? p([k === 'zap' || k === 'fees' ? 'Live and checked: ' : live ? `Live, paying ${fmt(c.rate * 86400n)} PRGX a day until ${new Date(c.finish * 1000).toLocaleDateString('en-GB')}: ` : 'Live and checked, but not funded yet: ', link(a)], 'ok') : a ? p(['Problem with ', link(a), ': ' + (c ? c.why : 'not checked yet')], 'no') : null],
-    good ? k === 'zap' ? button('Test without sending', trial, !st.me, true) : null : button('Deploy', deploy, !st.me),
+    good ? k === 'zap' || k === 'fees' ? button('Test without sending', k === 'zap' ? trial : () => run('Testing', async () => `Test passed on ${await tryFees(a)}. Nothing was sent.`), !st.me, true) : null : button('Deploy', deploy, !st.me),
     good && k === 'fees' ? feesBox(own) : good && k !== 'zap' ? own ? el('div', { className: 'fields' }, input('amt' + k, 'PRGX to add', '1000000'), input('days', 'Over how many days'), button('Add rewards', fund)) : p(['Only its owner, ', link(c.owner), ', can add rewards.'])
       : !good ? el('div', { className: 'fields' }, input('adr' + k, 'Already deployed? Paste the address', '0x…', true), button('Check it', () => { const v = (st.form['adr' + k] || '').trim().toLowerCase(); if (!isAddr(v)) return say('That is not a contract address.', true); setAddr(k, v); load(); }, false, true)) : null);
 }
