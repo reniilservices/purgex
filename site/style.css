@@ -138,7 +138,8 @@ button.bin:hover svg { transform: scale(1.04); }
 .gecko-pick[aria-pressed=true] { border-color: var(--blue); }
 #gecko-stats { margin-bottom: 28px; }
 .swap-grid { display: grid; grid-template-columns: minmax(0, 460px) minmax(0, 1fr); gap: 24px; align-items: start; }
-.swap { max-width: 560px; }
+.swap, .exit { max-width: 560px; }
+.exit a { color: inherit; }
 .swap, .swap form { grid-template-columns: minmax(0, 1fr); }
 .swap .field select { width: 118px; }
 .swap .link { justify-self: start; }

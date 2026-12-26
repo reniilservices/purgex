@@ -77,7 +77,7 @@ function draw() { drawBins(); $('work').hidden = !state.scan; if (state.scan) { 
 
 /* ---------- ticket ---------- */
 const chosen = () => state.scan ? state.scan.tokens.filter(t => state.picked.has(t.address) && bucket(t)[2] && !(state.get !== 'PLS' && t.address === target(state.get).addr)) : []; // never swap a coin for itself
-const CHOICES = [['PLS', 'PLS', 'Native coin. Best price.'], ['COIN', 'Another coin', ''], ['PRGX', 'PRGX', 'Buys PRGX with the proceeds.'], ['STAKE', 'PRGX, staked', 'Buys PRGX and stakes it.'], ['BURN', 'Nothing, burn PRGX', 'Buys PRGX and destroys it for good. Supply falls.']];
+const CHOICES = [['PLS', 'PLS', 'Native coin. Best price.'], ['COIN', 'Another coin', ''], ['PRGX', 'PRGX', 'Buys PRGX with the proceeds.'], ['BURN', 'Nothing, burn PRGX', 'Buys PRGX and destroys it for good. Supply falls.']];
 const expected = list => list.reduce((s, t) => s + (t.address === A.WPLS ? t.pls : t.pls * BigInt(Math.round((1 - (t.tax || 0)) * 100)) / 100n), 0n);
 let quoteTimer;
 // What the proceeds buy. PRGX is also what the stake and burn choices use.
@@ -168,7 +168,7 @@ function drawTicket() {
   if (state.run) return drawRun();
   if (state.bin === 'dead') return drawClear();
   const list = chosen(), got = expected(list), box = $('ticket'), mine = state.account && state.account === state.scan.owner;
-  const gas = list.reduce((s, t) => s + t.gas, 0n) + (state.get === 'PLS' ? 0n : BigInt({ COIN: 330000, PRGX: 330000, STAKE: 480000, BURN: 400000 }[state.get]) * state.scan.gasPrice);
+  const gas = list.reduce((s, t) => s + t.gas, 0n) + (state.get === 'PLS' ? 0n : BigInt({ COIN: 330000, PRGX: 330000, BURN: 400000 }[state.get]) * state.scan.gasPrice);
   const coin = target(state.get).sym, buying = state.get !== 'PLS' && list.length > 0;
   if (buying) askBuy(got);
   const b = buying ? state.buy : null, impact = b && b.impact || 0;
@@ -184,13 +184,12 @@ function drawTicket() {
     if (gas > got) kids.push(el('p', { className: 'note' }, 'This costs more in network fees than it pays.'));
   }
   if (state.get !== 'PLS' && state.picked.has(target(state.get).addr)) kids.push(el('p', { className: 'note' }, `You asked for ${coin}, so the ${coin} you already hold will be kept.`));
-  if (state.get === 'STAKE' && !P.STAKE && state.proj && state.proj.accrued > state.proj.rewards) kids.push(el('p', { className: 'note' }, 'The staking reward pool is short right now, so new rewards may not be paid. See Stake.'));
   kids.push(el('label', {}, 'Cancel a sale if the price drops more than ', el('select', { on: { change: e => { state.slip = +e.target.value; } } }, [1, 2, 5].map(n => el('option', { value: n, selected: state.slip === n }, n + '%')))));
-  const verb = { PLS: 'for PLS', COIN: 'for ' + coin, PRGX: 'for PRGX', STAKE: 'and stake PRGX', BURN: 'and burn PRGX' }[state.get];
+  const verb = { PLS: 'for PLS', COIN: 'for ' + coin, PRGX: 'for PRGX', BURN: 'and burn PRGX' }[state.get];
   kids.push(!state.account ? el('button', { className: 'btn wide', type: 'button', on: { click: openWallets } }, 'Connect wallet to sell')
     : !mine ? el('p', { className: 'note' }, `You are viewing ${short(state.scan.owner)}, but ${short(state.account)} is connected. `, el('button', { className: 'link', type: 'button', on: { click: () => startScan(state.account) } }, 'Check the connected wallet'))
     : el('button', { className: 'btn wide', type: 'button', disabled: !list.length || (buying && !(b && b.out)), on: { click: () => sell(list) } }, list.length ? `Sell ${list.length} ${verb}` : 'Sell'));
-  if (mine && list.length) kids.push(el('p', { className: 'hint' }, `Your wallet will ask you to sign up to ${list.reduce((s, t) => s + (t.address === A.WPLS ? 1 : 2), 0) + { PLS: 0, COIN: 1, PRGX: 1, STAKE: 3, BURN: 2 }[state.get]} times. Approvals are for the exact amount only.`));
+  if (mine && list.length) kids.push(el('p', { className: 'hint' }, `Your wallet will ask you to sign up to ${list.reduce((s, t) => s + (t.address === A.WPLS ? 1 : 2), 0) + { PLS: 0, COIN: 1, PRGX: 1, BURN: 2 }[state.get]} times. Approvals are for the exact amount only.`));
   box.replaceChildren(...kids);
 }
 
@@ -265,6 +264,7 @@ async function connect(p) {
 }
 function accountChanged() {
   $('connect').textContent = state.account ? short(state.account) : 'Connect wallet';
+  offerExit();
   const page = current();
   if (page === 'sort' && state.account && !(state.run && !state.run.done) && (!state.scan || state.scan.owner !== state.account)) startScan(state.account);
   else if (state.scan) drawTicket();
@@ -399,7 +399,6 @@ async function sell(list) {
     for (const t of list) { if (state.run.stop) break; if (await sellOne(t) === 'stop') { state.run.halt = true; break; } }
     if (get !== 'PLS' && state.run.got > 0n && !state.run.halt && !state.run.stop && await buyCoin()) {
       const amt = state.run.bought;
-      if (get === 'STAKE') { const s = step('Stake PRGX'); try { const to = P.STAKE || A.STAKING; await approve(A.PRGX, to, amt); const r = await send({ to, data: call('stake(uint256)', amt) }); mark(s, 'ok', `${amount(amt)} PRGX staked`, r.hash); state.run.staked = true; } catch (e) { failed(s, e); } }
       if (get === 'BURN') { const s = step('Burn PRGX'); try { const r = await send({ to: A.PRGX, data: call('burn(uint256)', amt) }); mark(s, 'ok', `${amount(amt)} PRGX destroyed`, r.hash); state.run.burned = true; } catch (e) { failed(s, e); } }
     }
   } catch (e) { failed(step('Run stopped'), e); }
@@ -413,7 +412,7 @@ function drawRun() {
   const r = state.run, n = r.sold.length, c = r.clear;
   const kids = [el('h2', {}, !r.done ? `${c ? 'Clearing out' : 'Selling'}. Keep this page open` : n ? `${n} token${n > 1 ? 's' : ''} ${c ? 'cleared out' : 'sold'}` : c ? 'Nothing was cleared out' : 'Nothing was sold')];
   if (r.done && c && r.burnt) kids.push(el('dl', { className: 'sums' }, el('dt', {}, 'Burned'), el('dd', { className: 'big' }, `${amount(r.burnt)} PRGX`)));
-  if (r.done && n && !c) kids.push(el('dl', { className: 'sums' }, el('dt', {}, 'Sold for'), el('dd', { className: 'big' }, `${amount(r.got)} PLS`), r.bought ? [el('dt', {}, r.burned ? 'Burned' : r.staked ? 'Staked' : 'Bought'), el('dd', {}, `${amount(r.bought, target(r.get, r.coin).dec)} ${target(r.get, r.coin).sym}`)] : []));
+  if (r.done && n && !c) kids.push(el('dl', { className: 'sums' }, el('dt', {}, 'Sold for'), el('dd', { className: 'big' }, `${amount(r.got)} PLS`), r.bought ? [el('dt', {}, r.burned ? 'Burned' : 'Bought'), el('dd', {}, `${amount(r.bought, target(r.get, r.coin).dec)} ${target(r.get, r.coin).sym}`)] : []));
   kids.push(el('ul', { className: 'steps', 'aria-live': 'polite' }, r.steps.map(s => el('li', { className: s.st }, el('i', { 'aria-hidden': 'true' }), el('div', {}, s.text, el('small', {}, s.sub, s.hash ? [' ', out(`${SCAN}/tx/${s.hash}`, 'View')] : null))))));
   if (!r.done) kids.push(el('button', { className: 'btn ghost wide', type: 'button', disabled: r.stop, on: { click: () => { r.stop = true; drawRun(); } } }, r.stop ? 'Stopping after this token' : 'Stop after this token'));
   else {
@@ -437,42 +436,26 @@ const act = (label, done, fn) => async e => {
   try { await withTx(label, done, fn); stakeMsg = [done + '.']; } catch (x) { stakeMsg = [txError(x), true]; }
   await loadStake();
 };
-function drawNewStake(busy) {
-  const j = state.proj, f = j.farm, live = f.finish * 1000 > Date.now() && f.rate > 0n, dis = !!busy;
-  const pool = el('div', { className: 'panel' }, el('h2', {}, 'The pool'), el('dl', { className: 'sums' }, [['Staked by everyone', amount(f.staked) + ' PRGX'], ['Paid out each day', live ? amount(f.rate * 86400n) + ' PRGX' : 'Nothing right now'], ...(live ? [['Rewards run until', new Date(f.finish * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })]] : [])].flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])),
-    el('p', {}, 'Rewards are paid into the contract before they are promised. Nobody, including PurgeX, can take staked PRGX or pause unstaking.'));
-  const note = stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null;
-  const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(`${btn} ${amount(v)} PRGX`, `${amount(v)} PRGX ${btn.toLowerCase()}d`, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: dis, on: { click: () => { inp.value = exact(max, 18); } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: dis }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
-  const mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'), !state.account ? [el('p', {}, 'Connect your wallet to see your stake and rewards.'), el('button', { className: 'btn', type: 'button', on: { click: openWallets } }, 'Connect wallet')] : [
-    el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', { className: 'big' }, amount(f.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(f.pending) + ' PRGX')),
-    el('button', { className: 'btn ghost', type: 'button', disabled: dis || f.pending === 0n, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: P.STAKE, data: call('getReward()') })) } }, 'Claim rewards'),
-    form('st-in', 'Stake PRGX', j.balance, 'Stake', async v => { await approve(A.PRGX, P.STAKE, v); await send({ to: P.STAKE, data: call('stake(uint256)', v) }); }),
-    form('st-out', 'Unstake PRGX', f.mine, 'Unstake', v => send({ to: P.STAKE, data: call('withdraw(uint256)', v) })), note]);
-  const old = j.mine > 0n || j.pending > 0n ? el('div', { className: 'panel' }, el('h2', {}, 'Your old stake'), el('p', {}, 'This is in the original staking contract, which no longer pays new rewards. Take it out, then stake it here.'),
-    el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', {}, amount(j.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(j.pending) + ' PRGX')),
-    el('div', { className: 'row' }, el('button', { className: 'btn', type: 'button', disabled: dis || j.mine === 0n, on: { click: act('Unstake everything', 'Everything is unstaked', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, 'Unstake all'), el('button', { className: 'btn ghost', type: 'button', disabled: dis || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'))) : null;
-  $('stake-body').replaceChildren(el('div', { className: 'stake-grid' }, mine, el('div', { className: 'stack' }, old, pool)));
-}
+// PRGX-only staking is retired. This page is just the way out of the original contract.
 function drawStake(busy) {
-  if (state.proj.farm) return drawNewStake(busy);
-  const j = state.proj, box = $('stake-body'), short_ = j.accrued > j.rewards;
-  const risky = j.stakeOwner && BigInt(j.stakeOwner) > 1n && !same(j.stakeOwner, A.TREASURY);
-  const facts = el('div', { className: 'panel' }, el('h2', {}, 'The pool'), el('dl', { className: 'sums' }, [['Staked by everyone', amount(j.staked) + ' PRGX'], ['Left to pay rewards', amount(j.rewards) + ' PRGX'], ['Paid out each day, if funded', amount(j.rate * 86400n) + ' PRGX']].flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])),
-    short_ ? el('p', { className: 'note' }, `The reward pool is short. ${amount(j.rewards)} PRGX is left, and at least ${amount(j.accrued)} has built up since the last claim. A claim bigger than what is left will fail until the pool is topped up. Unstaking still works.`) : null,
-    risky ? el('p', { className: 'note' }, 'One wallet still controls this contract and is able to withdraw PRGX from it, including staked PRGX. Stake only what you accept that risk on.') : null);
-  let mine;
-  if (!state.account) mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'), el('p', {}, 'Connect your wallet to see your stake and rewards.'), el('button', { className: 'btn', type: 'button', on: { click: openWallets } }, 'Connect wallet'));
-  else {
-    const form = (id, label, max, btn, fn) => { const inp = el('input', { id, inputMode: 'decimal', placeholder: '0', autocomplete: 'off' }); return el('form', { noValidate: true, on: { submit: e => { e.preventDefault(); const v = toWei(inp.value); if (!v || v > max) { stakeMsg = [v ? 'That is more than you have.' : 'Enter an amount.', true]; return drawStake(); } act(`${btn} ${amount(v)} PRGX`, `${amount(v)} PRGX ${btn.toLowerCase()}d`, () => fn(v))(e); } } }, el('label', { htmlFor: id }, label), el('div', { className: 'field' }, inp, el('button', { className: 'btn ghost', type: 'button', disabled: !!busy, on: { click: () => { inp.value = `${max / E18}.${(max % E18).toString().padStart(18, '0')}`; } } }, 'Max'), el('button', { className: 'btn', type: 'submit', disabled: !!busy || j.paused }, btn)), el('p', { className: 'hint' }, `${amount(max)} PRGX available`)); };
-    mine = el('div', { className: 'panel' }, el('h2', {}, 'Your stake'),
-      el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', { className: 'big' }, amount(j.mine) + ' PRGX'), el('dt', {}, 'Rewards built up'), el('dd', {}, amount(j.pending) + ' PRGX')),
-      el('button', { className: 'btn ghost', type: 'button', disabled: !!busy || j.pending === 0n || j.pending > j.rewards, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, j.pending > j.rewards ? 'Pool too low to claim' : 'Claim rewards'),
-      form('st-in', 'Stake PRGX', j.balance, 'Stake', async v => { await approve(A.PRGX, A.STAKING, v); await send({ to: A.STAKING, data: call('stake(uint256)', v) }); }),
-      form('st-out', 'Unstake PRGX', j.mine, 'Unstake', v => send({ to: A.STAKING, data: call('withdraw(uint256)', v) })),
-      j.mine > 0n ? el('button', { className: 'btn', type: 'button', disabled: !!busy, on: { click: act('Unstake everything', 'Everything is unstaked', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, `Unstake all ${amount(j.mine)} PRGX`) : null,
-      stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null);
-  }
-  box.replaceChildren(el('div', { className: 'stake-grid' }, mine, facts));
+  const j = state.proj, low = j.pending > j.rewards, risky = j.stakeOwner && BigInt(j.stakeOwner) > 1n && !same(j.stakeOwner, A.TREASURY), any = j.mine > 0n || j.pending > 0n;
+  const note = stakeMsg ? el('p', { className: 'hint' + (stakeMsg[1] ? ' bad' : ''), role: 'status' }, stakeMsg[0]) : null, pools = el('p', {}, 'To earn with PRGX from here, ', el('a', { href: '#pools' }, 'add it to a pool'), '.');
+  $('stake-body').replaceChildren(el('div', { className: 'panel exit' }, ...(!state.account ? [el('p', {}, 'Connect the wallet you staked with to take your PRGX out.'), el('button', { className: 'btn', type: 'button', on: { click: openWallets } }, 'Connect wallet')]
+    : !any ? [el('p', {}, 'This wallet has nothing left in the old staking.'), note, pools]
+    : [el('dl', { className: 'sums' }, el('dt', {}, 'Staked'), el('dd', { className: 'big' }, amount(j.mine) + ' PRGX'), el('dt', {}, 'Rewards earned'), el('dd', {}, amount(j.pending) + ' PRGX')),
+      el('div', { className: 'row' },
+        j.pending > 0n ? el('button', { className: 'btn', type: 'button', disabled: !!busy || low || j.paused, on: { click: act('Claim rewards', 'Rewards claimed', () => send({ to: A.STAKING, data: call('claimReward()') })) } }, 'Claim rewards') : null,
+        j.mine > 0n ? el('button', { className: 'btn', type: 'button', disabled: !!busy || j.paused, on: { click: act('Unstake everything', 'Everything is unstaked', () => send({ to: A.STAKING, data: call('withdrawAll()') })) } }, 'Unstake all') : null),
+      j.pending > 0n && j.mine > 0n ? el('p', { className: 'hint' }, 'These are separate. Unstaking does not cancel your rewards, and you can claim them before or after.') : null,
+      low ? el('p', { className: 'note' }, `The pool has ${amount(j.rewards)} PRGX left, which is less than you earned. You can claim once it is topped up. Unstaking works now.`) : null,
+      j.paused ? el('p', { className: 'note' }, 'The old contract is paused right now. Try again later.') : null,
+      risky && j.mine > 0n ? el('p', { className: 'note' }, 'One wallet still controls the old contract and is able to withdraw PRGX from it, including staked PRGX. Take yours out.') : null, note, pools]).flat().filter(Boolean)));
+}
+// The menu shows the way out only to wallets that still have something in there.
+async function offerExit() {
+  const a = state.account; let has = false;
+  if (a) try { has = (await P.multi([[A.STAKING, call('userStaked(address)', a)], [A.STAKING, call('pendingRewards(address)', a)]])).some(x => x.ok && P.num(x.data) > 0n); } catch {}
+  if (a === state.account) $('exit-link').hidden = !has;
 }
 
 /* ---------- swap ---------- */
@@ -713,16 +696,14 @@ async function loadStats() {
   if (s.err) { box.replaceChildren(el('p', { className: 'hint bad' }, s.err), el('button', { className: 'btn ghost', type: 'button', on: { click: loadStats } }, 'Try again')); return; }
   const n = v => Number(v) / 1e18, pct = v => { const x = n(v) / n(s.supply) * 100; return x > 0 && x < .1 ? 'under 0.1%' : x.toFixed(1) + '%'; }, main = s.pools.find(p => p.id === 'PLS'), price = s.usd && main ? main.pls * s.usd / n(main.prgx) * 1e6 : null, total = s.usd ? s.pools.reduce((a, p) => a + p.usd, 0) : null;
   const tile = (k, v, d) => el('div', { className: 'tile' }, el('dt', {}, k), el('dd', {}, v), d ? el('small', {}, d) : null);
-  const where = [['In trading pools', s.inPools], ['Treasury', s.treasury], ['Locked until 31 March 2027', s.reserve], ['Staking contract', s.staking], ['Everyone’s wallets', s.wallets]].map(([name, v]) => ({ name, v: n(v), text: amount(v), sub: pct(v) })).sort((a, b) => b.v - a.v);
+  const where = [['In trading pools', s.inPools], ['Treasury', s.treasury], ['Locked until 31 March 2027', s.reserve], ['Old staking contract', s.staking], ['Everyone’s wallets', s.wallets]].map(([name, v]) => ({ name, v: n(v), text: amount(v), sub: pct(v) })).sort((a, b) => b.v - a.v);
   const pools = [...s.pools].sort((a, b) => b.pls - a.pls).map(p => ({ name: 'PRGX + ' + p.id, v: p.pls, text: p.usd === null ? amount(BigInt(Math.round(p.pls)) * E18) + ' PLS' : money(p.usd), sub: amount(p.prgx) + ' PRGX' }));
   box.replaceChildren(el('dl', { className: 'tiles' }, tile('Price of 1M PRGX', price === null ? 'No price' : cents(price)), tile('In all pools', total === null ? 'No price' : money(total), 'Both coins together'), tile('PRGX burned', s.burned > 0n ? amount(s.burned) : 'None yet', s.burned > 0n ? 'Gone for good' : 'Clearing out junk burns PRGX'), tile('Wallets holding PRGX', hold === null ? 'Unknown' : hold.toLocaleString('en'))),
     el('div', { id: 'hist', className: 'charts' }, hist.err ? card('Price of 1 million PRGX', '', el('p', {}, hist.err + '. Everything else on this page is live.'), el('button', { className: 'btn ghost', type: 'button', on: { click: loadStats } }, 'Try again')) : drawHistory(hist)),
     el('div', { className: 'charts' }, card('Where all the PRGX is', `${amount(s.supply)} exist. No more can be made.`, hbars(where, 'Where all the PRGX is')), card('Size of each pool', 'What both coins in the pool are worth today.', hbars(pools, 'Size of each pool'))),
     el('div', { className: 'charts' },
       card('Treasury', `Moving anything out needs ${s.extra.required} of ${s.extra.signers} signatures.`, sums([['PRGX held', amount(s.treasury)], ['Share of all PRGX', pct(s.treasury)], ['At today’s pool price', price === null ? 'No price' : money(price * n(s.treasury) / 1e6)], ['PRVX held', amount(s.extra.prvx)], ['Sent out so far', s.extra.actions ? 'See its transactions' : 'Nothing']]), el('p', { className: 'hint' }, 'The pools are far too small to sell this much PRGX at that price.'), out(`${SCAN}/address/${A.TREASURY}`, 'See the treasury on the explorer')),
-      card('Staking', s.stake.now ? 'The current contract, and what is still in the old one.' : 'What is in the staking contract.', sums(s.stake.now
-        ? [['PRGX staked', amount(s.stake.now.staked)], ['Share of all PRGX', pct(s.stake.now.staked)], ['Rewards paid each day', s.stake.now.rate ? amount(s.stake.now.rate * 86400n) + ' PRGX' : 'None right now'], ['Still staked in the old contract', amount(s.stake.old)], ['Left there to pay rewards', amount(s.stake.left)]]
-        : [['PRGX staked', amount(s.stake.old)], ['Share of all PRGX', pct(s.stake.old)], ['Left to pay rewards', amount(s.stake.left) + ' PRGX'], ['Rewards each day', s.stake.oldRate ? amount(s.stake.oldRate * 86400n) + ' PRGX' : 'Stopped']]), out(`${SCAN}/address/${P.STAKE || A.STAKING}`, 'See the staking contract on the explorer'))));
+      card('Old staking', 'Closed. People can still take out their PRGX and rewards.', sums([['PRGX still staked', amount(s.stake.old)], ['Share of all PRGX', pct(s.stake.old)], ['Left to pay rewards', amount(s.stake.left) + ' PRGX'], ['New rewards each day', s.stake.oldRate ? amount(s.stake.oldRate * 86400n) + ' PRGX' : 'None']]), out(`${SCAN}/address/${A.STAKING}`, 'See the old staking contract on the explorer'))));
   if (hist.err) plots = []; plots.forEach(p => p.paint());
 }
 
@@ -738,8 +719,7 @@ async function loadProof() {
     ['PRGX supply', [`${amount(j.supply)} PRGX. No new PRGX can be created`], A.PRGX],
     ['PRGX burned', [j.supply < START ? `${amount(START - j.supply)} PRGX destroyed for good` : 'None yet. Be the first from the Sort page'], A.PRGX],
     ['Who controls the PRGX token', [!j.tokenOwner ? 'Could not be read just now' : gone(j.tokenOwner) ? 'Nobody. Ownership was given up' : `One wallet, ${short(j.tokenOwner)}`], A.PRGX],
-    ...(j.farm ? [['Staking', ['PRGX rewards are paid in up front. The owner can add rewards, but cannot take stakes or pause unstaking'], P.STAKE]] : []),
-    ...(who[1] ? [] : [[j.farm ? 'Who controls the old staking' : 'Who controls staking', who, A.STAKING]]), // while one wallet controls it, the Stake page says so next to the form
+    ...(who[1] ? [] : [['Who controls the old staking', who, A.STAKING]]), // while one wallet controls it, the Stake page says so next to the form
     ['Treasury', [`${amount(j.treasury)} PRGX. Moving it needs ${j.required} of ${j.signers} signatures`], A.TREASURY],
     ['Main pool', [`${amount(j.poolPrgx)} PRGX and ${amount(j.poolPls)} PLS${usd}. A pool this size moves on small trades`], A.POOL],
     ...LOCKS.map(([n, a, d]) => [n, [`Locked until ${d}`], a]),

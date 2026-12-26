@@ -138,13 +138,13 @@ async function check(kind, addr) {
   if (!same(asAddr(r[0].data), imm[0]) || !same(asAddr(r[1].data), imm[1])) return { ok: false, why: 'It points at the wrong tokens' };
   return { ok: true, owner: asAddr(r[2].data), rate: num(r[3].data), finish: Number(num(r[4].data)), staked: num(r[5].data) };
 }
-let KINDS = ['zap', 'stake'];
+let KINDS = ['zap'];
 const addrFor = k => k === 'zap' ? saved.zap : k === 'stake' ? saved.stake : saved.farms[k] || '';
 const setAddr = (k, a) => { if (k === 'zap') saved.zap = a; else if (k === 'stake') saved.stake = a; else saved.farms[k] = a; save(); };
 async function load() {
   $('connect').textContent = st.me ? st.me.slice(0, 6) + '…' + st.me.slice(-4) : 'Connect wallet';
   try {
-    KINDS = ['zap', 'stake', ...(await P.livePools()).map(p => p.id)];
+    KINDS = ['zap', ...(await P.livePools()).map(p => p.id)];
     await Promise.all([loadNew(), loadOld(), loadTreasury(), (async () => { st.bal = st.me ? await read(A.PRGX, 'balanceOf(address)', st.me) : 0n; })(), ...KINDS.map(async k => { st.chk[k] = addrFor(k) ? await check(k, addrFor(k)) : null; })]);
   } catch (e) { say(plain(e) + '. Reload the page to try again.', true); }
   draw();
@@ -197,9 +197,9 @@ function oldStep() {
       }), !own) : null, extra ? need : null),
     task('Give up control for good', gone ? p('Done. Nobody can touch the PRGX still staked here.', 'ok') : p('After this nobody can withdraw other people’s PRGX, change rewards or pause it. Stakers can still unstake and claim. It cannot be undone.'), gone ? null : button('Give up control', () => run('Giving up control', () => send({ to: A.STAKING, data: call('renounceOwnership()') })), !own || !ready || !st.sure.renounce), gone ? null : !ready ? p('Finish the steps above first.', 'no') : own ? sure('renounce', 'I understand this is permanent') : need));
 }
-const LABEL = { zap: ['One-coin pool joining', 'Lets people join a pool with a single coin. It has no owner.'], stake: ['New PRGX staking', 'Replaces the old staking contract. The connected wallet becomes its owner, which can only add rewards.'] };
+const LABEL = { zap: ['One-coin pool joining', 'Lets people join a pool with a single coin. It has no owner.'] };
 function deployRow(k) {
-  const a = addrFor(k), c = st.chk[k], [title, text] = LABEL[k] || [`Rewards for the PRGX + ${k} pool`, 'Pays extra PRGX to people who stake their share of this pool.'], good = c && c.ok;
+  const a = addrFor(k), c = st.chk[k], [title, text] = LABEL[k] || [`Rewards for the PRGX + ${k} pool`, 'Pays extra PRGX to people who lock in their share of this pool. The connected wallet becomes its owner, which can only add rewards.'], good = c && c.ok;
   const deploy = () => run('Deploying', async () => {
     const args = k === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : [k === 'stake' ? A.PRGX : poolOf(k).pair, A.PRGX, st.me];
     const r = await send({ data: CODE[k === 'zap' ? 'PurgeXZap' : 'PurgeXRewards'] + args.map(w).join('') });
@@ -263,12 +263,12 @@ function treasuryStep() {
   if (f.tAct === 'burn') f.tTok = 'PRGX';
   return step(3, 'Treasury', false, p(`Each action needs ${t.required} of the ${t.signers.length} signer wallets, then one of them carries it out. Start with PRVX to prove the wallets work.`),
     off ? p(st.me ? 'The connected wallet is not a signer. Switch to one of these:' : 'Connect a signer wallet:', 'no') : p('The connected wallet is a signer.', 'ok'), off ? el('ul', {}, t.signers.map(s => el('li', {}, link(s)))) : null,
-    task('Propose an action', p(`PRGX can go straight to the old staking contract to top it up. For the new staking contract, send it to its owner’s wallet and use Add rewards. The treasury holds ${Object.entries(t.bal).map(([k, v]) => `${fmt(v)} ${k}`).join(', ')}.`), null, el('div', { className: 'fields' }, pick('tAct', [['send', 'Send an amount'], ['all', 'Send all'], ['burn', 'Burn PRGX']], 'Action'), pick('tTok', Object.keys(TOKENS).map(k => [k, k]), 'Token'), f.tAct === 'all' ? null : input('tAmt', 'Amount', '0'), f.tAct === 'burn' ? null : input('tTo', 'Send to', '0x…', true), button('Propose', propose, off || (f.tAct === 'burn' && !st.sure.burn)), f.tAct === 'burn' ? sure('burn', 'I understand burned PRGX is gone for good') : null)),
+    task('Propose an action', p(`PRGX can go straight to the old staking contract to top it up. For a pool rewards contract, send it to its owner’s wallet and use Add rewards. The treasury holds ${Object.entries(t.bal).map(([k, v]) => `${fmt(v)} ${k}`).join(', ')}.`), null, el('div', { className: 'fields' }, pick('tAct', [['send', 'Send an amount'], ['all', 'Send all'], ['burn', 'Burn PRGX']], 'Action'), pick('tTok', Object.keys(TOKENS).map(k => [k, k]), 'Token'), f.tAct === 'all' ? null : input('tAmt', 'Amount', '0'), f.tAct === 'burn' ? null : input('tTo', 'Send to', '0x…', true), button('Propose', propose, off || (f.tAct === 'burn' && !st.sure.burn)), f.tAct === 'burn' ? sure('burn', 'I understand burned PRGX is gone for good') : null)),
     t.txs.length ? t.txs.map(x => task(`Action ${x.id + 1}`, [p(describe(x)), p(x.done ? 'Carried out.' : `${x.yes} of ${t.required} approvals${x.mine ? ', including this wallet' : ''}.`, x.done ? 'ok' : '')], x.done ? null : x.yes >= t.required ? button('Carry it out', () => run('Carrying it out', () => send({ to: T, data: call('executeTransaction(uint256)', BigInt(x.id)) })), off) : button('Approve', () => run('Approving', () => send({ to: T, data: call('confirmTransaction(uint256)', BigInt(x.id)) })), off || x.mine))) : p('No actions yet.'));
 }
 function lastStep() {
   const q = k => st.chk[k] && st.chk[k].ok ? `'${addrFor(k)}'` : 'null', any = KINDS.some(k => st.chk[k] && st.chk[k].ok);
-  const text = `ZAP = ${q('zap')}\nSTAKE = ${q('stake')}\n` + P.POOLS.map(x => `${x.id} pool farm = ${q(x.id)}`).join('\n');
+  const text = `ZAP = ${q('zap')}\n` + P.POOLS.map(x => `${x.id} pool farm = ${q(x.id)}`).join('\n');
   return step(4, 'Switch them on', false, p('Copy these settings and send them to Claude, or put them into site/engine.js yourself. The site uses a contract only once its address is there.'), el('pre', {}, text), el('div', { className: 'row' }, button('Copy settings', async () => { try { await navigator.clipboard.writeText(text); say('Copied.'); } catch { say('Select the text and copy it by hand.', true); } }, !any)));
 }
 function draw() {

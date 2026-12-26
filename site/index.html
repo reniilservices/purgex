@@ -19,9 +19,9 @@
   <nav aria-label="Main">
     <a href="#sort" data-nav="sort">Sort</a>
     <a href="#swap" data-nav="swap">Swap</a>
-    <a href="#stake" data-nav="stake">Stake</a>
     <a href="#pools" data-nav="pools">Pools</a>
     <a href="#stats" data-nav="stats">Stats</a>
+    <a href="#stake" data-nav="stake" id="exit-link" hidden>Unstake</a>
   </nav>
   <button class="btn ghost" id="connect" type="button">Connect wallet</button>
 </header>
@@ -74,7 +74,7 @@
   </section>
 
   <section data-page="stake" hidden>
-    <div class="page-head"><h1>Stake PRGX</h1><p>Unstake whenever you like. There is no waiting period.</p></div>
+    <div class="page-head"><h1>Old staking is closed</h1><p>It pays no new rewards. Take out your PRGX and anything you earned whenever you like. There is no deadline.</p></div>
     <div id="stake-body"></div>
   </section>
 
@@ -95,7 +95,7 @@
 <footer>
   <p>PurgeX sells through PulseX, 9mm and 9inch, straight from your wallet to theirs. It charges no fee for selling and never holds what you sell. Clearing out tokens nobody buys costs a little PRGX, which is burned.</p>
   <p>Token prices can fall to nothing. This is a tool, not financial advice.</p>
-  <p><a href="https://t.me/purgex" rel="noopener" target="_blank">Telegram</a> <a href="https://x.com/purgex" rel="noopener" target="_blank">X</a> <a href="mailto:pulsepurgex@gmail.com">Email</a></p>
+  <p><a href="https://t.me/purgex" rel="noopener" target="_blank">Telegram</a> <a href="https://x.com/purgex" rel="noopener" target="_blank">X</a> <a href="mailto:pulsepurgex@gmail.com">Email</a> <a href="#stake">Old staking</a></p>
 </footer>
 
 <dialog id="wallets" aria-labelledby="wallets-title"><h2 id="wallets-title">Choose a wallet</h2><div id="wallet-list"></div><form method="dialog"><button class="btn ghost">Close</button></form></dialog>

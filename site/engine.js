@@ -359,7 +359,7 @@ async function scanOne(owner, token) { const ctx = await context(); return (awai
 
 /* ---------- PRGX, staking, proof ---------- */
 /* Address of the PurgeXRewards contract that takes PRGX. While null, the Stake page uses the original contract. */
-const STAKE = null;
+const STAKE = null; // PRGX-only staking is retired; rewards go to pools instead
 // The original contract's own pendingRewardsOf() ignores unclaimed time once rewards are stopped, so work it out here.
 const oldEarned = (j, staked, paid, stored) => {
   const now = BigInt(Math.floor(Date.now() / 1000)), extra = j.staked > 0n && now > j.last ? j.rate * (now - j.last) * 10n ** 18n / j.staked : 0n;
