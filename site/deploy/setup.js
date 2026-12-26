@@ -124,30 +124,33 @@ async function loadTreasury() {
 }
 // A deployed contract is accepted only if its code is exactly ours and it points at the right tokens.
 const poolOf = id => P.POOLS.find(p => p.id === id);
+const NAMES = { zap: 'PurgeXZap', fees: 'PurgeXFees' };
 async function check(kind, addr) {
   if (!isAddr(addr)) return { ok: false, why: 'Not a contract address' };
-  const imm = kind === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : [kind === 'stake' ? A.PRGX : poolOf(kind).pair, A.PRGX];
-  const want = CODE[kind === 'zap' ? 'PurgeXZap' : 'PurgeXRewards'].slice(2);
+  const imm = kind === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : kind === 'fees' ? [A.PRGX, A.WPLS, P.OWNER, ...P.ROUTERS.map(r => r.router)] : [kind === 'stake' ? A.PRGX : poolOf(kind).pair, A.PRGX];
+  const want = CODE[NAMES[kind] || 'PurgeXRewards'].slice(2);
   let have = (await rpc('eth_getCode', [addr, 'latest'])).slice(2);
   if (!have) return { ok: false, why: 'There is no contract at this address' };
   const tail = want.slice(-have.length); let bare = have;
   for (const i of new Set(imm)) bare = bare.replaceAll(w(i), w(0));
   if (bare !== tail) return { ok: false, why: 'This is not the expected contract' };
   if (kind === 'zap') { const g = ['prgx()', 'wpls()', 'factory()', 'router()']; const r = await Promise.all(g.map(s => view(addr, call(s)))); return r.every((x, i) => same(asAddr(x), imm[i])) ? { ok: true } : { ok: false, why: 'It points at the wrong addresses' }; }
+  if (kind === 'fees') { const r = await P.multi(['prgx()', 'wpls()', 'rewardsWallet()', 'owner()'].map(s => [addr, call(s)])), a = r.map(x => x.ok && asAddr(x.data)); return same(a[0], A.PRGX) && same(a[1], A.WPLS) && same(a[2], P.OWNER) ? { ok: true, owner: a[3] } : { ok: false, why: 'It points at the wrong addresses' }; }
   const r = await P.multi([[addr, call('stakingToken()')], [addr, call('rewardsToken()')], [addr, call('owner()')], [addr, call('rewardRate()')], [addr, call('periodFinish()')], [addr, call('totalSupply()')]]);
   if (!same(asAddr(r[0].data), imm[0]) || !same(asAddr(r[1].data), imm[1])) return { ok: false, why: 'It points at the wrong tokens' };
   return { ok: true, owner: asAddr(r[2].data), rate: num(r[3].data), finish: Number(num(r[4].data)), staked: num(r[5].data) };
 }
-let KINDS = ['zap'];
-const addrFor = k => k === 'zap' ? saved.zap : k === 'stake' ? saved.stake : saved.farms[k] || '';
-const setAddr = (k, a) => { if (k === 'zap') saved.zap = a; else if (k === 'stake') saved.stake = a; else saved.farms[k] = a; save(); };
+let KINDS = ['zap', 'fees'];
+const addrFor = k => k === 'zap' ? saved.zap : k === 'fees' ? saved.fees || '' : k === 'stake' ? saved.stake : saved.farms[k] || '';
+const setAddr = (k, a) => { if (k === 'zap') saved.zap = a; else if (k === 'fees') saved.fees = a; else if (k === 'stake') saved.stake = a; else saved.farms[k] = a; save(); };
 async function load() {
   $('connect').textContent = st.me ? st.me.slice(0, 6) + '…' + st.me.slice(-4) : 'Connect wallet';
   try {
-    KINDS = ['zap', ...(await P.livePools()).map(p => p.id)];
+    KINDS = ['zap', 'fees', ...(await P.livePools()).map(p => p.id)];
     const seen = await P.findContracts(true).catch(() => null); // what the site itself finds, so nothing gets deployed twice
-    if (seen) { if (seen.zap) saved.zap = seen.zap; for (const k in seen.farms) saved.farms[k] = seen.farms[k].at; save(); }
+    if (seen) { if (seen.zap) saved.zap = seen.zap; if (seen.fees) saved.fees = seen.fees; for (const k in seen.farms) saved.farms[k] = seen.farms[k].at; save(); }
     await Promise.all([loadNew(), loadOld(), loadTreasury(), (async () => { st.bal = st.me ? await read(A.PRGX, 'balanceOf(address)', st.me) : 0n; })(), ...KINDS.map(async k => { st.chk[k] = addrFor(k) ? await check(k, addrFor(k)) : null; })]);
+    await loadFees();
   } catch (e) { say(plain(e) + '. Reload the page to try again.', true); }
   draw();
 }
@@ -199,12 +202,28 @@ function oldStep() {
       }), !own) : null, extra ? need : null),
     task('Give up control for good', gone ? p('Done. Nobody can touch the PRGX still staked here.', 'ok') : p('After this nobody can withdraw other people’s PRGX, change rewards or pause it. Stakers can still unstake and claim. It cannot be undone.'), gone ? null : button('Give up control', () => run('Giving up control', () => send({ to: A.STAKING, data: call('renounceOwnership()') })), !own || !ready || !st.sure.renounce), gone ? null : !ready ? p('Finish the steps above first.', 'no') : own ? sure('renounce', 'I understand this is permanent') : need));
 }
-const LABEL = { zap: ['One-coin pool joining', 'Lets people join a pool with a single coin. It has no owner.'] };
+const LABEL = { zap: ['One-coin pool joining', 'Lets people join a pool with a single coin. It has no owner.'], fees: ['Site fees', 'Keeps 0.3% of swaps and 1% of junk sales. The fees can only become PRGX: half is burned and half goes to the dev wallet for pool rewards. Nobody can change the fees. Deploying it switches the fees on.'] };
+// What the fee contract has collected, with a button to turn each coin into PRGX.
+async function loadFees() {
+  st.fees = null; const a = addrFor('fees'); if (!a || !st.chk.fees || !st.chk.fees.ok) return;
+  const r = await P.multi(P.SWAP.map(c => [c.addr, call('balanceOf(address)', a)]));
+  st.fees = P.SWAP.map((c, i) => ({ ...c, bal: r[i].ok ? num(r[i].data) : 0n })).filter(c => c.bal > 1n);
+}
+function feesBox(own) {
+  const a = addrFor('fees'), l = st.fees || [], buy = c => run(c.sym === 'PRGX' ? 'Splitting' : `Buying PRGX with ${c.sym}`, async () => {
+    if (c.sym === 'PRGX') { await send({ to: a, data: call('split()') }); return 'Done. Half was burned and half went to the dev wallet.'; }
+    await loadFees(); const now = (st.fees || []).find(x => x.sym === c.sym); if (!now) throw new Error('Nothing left to use'); // price it again right before sending
+    const q = await P.swapRoute(now.addr, A.PRGX, now.bal); if (!q.out) throw new Error('No price for that right now'); if ((q.impact || 0) > 0.1) throw new Error('That would move the PRGX price more than 10%. Wait for bigger pools');
+    await send({ to: a, data: call('buy(address,address[],uint256,uint256,uint256)', q.router, q.path, now.bal, q.out * 97n / 100n, Math.floor(Date.now() / 1000) + 900) });
+    return `Bought about ${fmt(q.out)} PRGX. Half was burned and half went to the dev wallet.`;
+  });
+  return el('div', { className: 'fields' }, !l.length ? p('No fees collected yet.') : l.map(c => button(c.sym === 'PRGX' ? `Split ${fmt(c.bal)} PRGX` : `Use ${fmt(c.bal, c.dec)} ${c.sym}`, () => buy(c), c.sym !== 'PRGX' && !own, true)), l.length ? p('Each button buys PRGX, burns half and sends half to the dev wallet. Then use Add rewards below to pass it on.') : null);
+}
 function deployRow(k) {
   const a = addrFor(k), c = st.chk[k], [title, text] = LABEL[k] || [`Rewards for the PRGX + ${k} pool`, 'Pays extra PRGX to people who lock in their share of this pool. The connected wallet becomes its owner, which can only add rewards.'], good = c && c.ok;
   const deploy = () => run('Deploying', async () => {
-    const args = k === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : [k === 'stake' ? A.PRGX : poolOf(k).pair, A.PRGX, st.me];
-    const r = await send({ data: CODE[k === 'zap' ? 'PurgeXZap' : 'PurgeXRewards'] + args.map(w).join('') });
+    const args = k === 'zap' ? [A.PRGX, A.WPLS, P.ROUTERS[1].factory, P.V2] : k === 'fees' ? [A.PRGX, A.WPLS, ...P.ROUTERS.map(r => r.router), P.OWNER, st.me] : [k === 'stake' ? A.PRGX : poolOf(k).pair, A.PRGX, st.me];
+    const r = await send({ data: CODE[NAMES[k] || 'PurgeXRewards'] + args.map(w).join('') });
     setAddr(k, r.contractAddress.toLowerCase()); const v = await check(k, r.contractAddress); if (!v.ok) throw new Error('Deployed, but the check failed: ' + v.why);
     return `${title} is live at ${r.contractAddress}`;
   });
@@ -213,7 +232,7 @@ function deployRow(k) {
   const trial = () => run('Testing', async () => { const g = await rpc('eth_call', [{ from: st.me, to: a, value: '0x' + (1000n * E18).toString(16), data: call('zap(address,address,uint256,uint256,uint256)', A.WPLS, ZERO, 0n, 1n, Math.floor(Date.now() / 1000) + 900) }, 'latest']); if (!num(g)) throw new Error('It returned nothing'); return 'Test passed. It would add 1,000 PLS to the main pool. Nothing was sent.'; });
   return task(title, [p(text), good ? p([k === 'zap' ? 'Live and checked: ' : live ? `Live, paying ${fmt(c.rate * 86400n)} PRGX a day until ${new Date(c.finish * 1000).toLocaleDateString('en-GB')}: ` : 'Live and checked, but not funded yet: ', link(a)], 'ok') : a ? p(['Problem with ', link(a), ': ' + (c ? c.why : 'not checked yet')], 'no') : null],
     good ? k === 'zap' ? button('Test without sending', trial, !st.me, true) : null : button('Deploy', deploy, !st.me),
-    good && k !== 'zap' ? own ? el('div', { className: 'fields' }, input('amt' + k, 'PRGX to add', '1000000'), input('days', 'Over how many days'), button('Add rewards', fund)) : p(['Only its owner, ', link(c.owner), ', can add rewards.'])
+    good && k === 'fees' ? feesBox(own) : good && k !== 'zap' ? own ? el('div', { className: 'fields' }, input('amt' + k, 'PRGX to add', '1000000'), input('days', 'Over how many days'), button('Add rewards', fund)) : p(['Only its owner, ', link(c.owner), ', can add rewards.'])
       : !good ? el('div', { className: 'fields' }, input('adr' + k, 'Already deployed? Paste the address', '0x…', true), button('Check it', () => { const v = (st.form['adr' + k] || '').trim().toLowerCase(); if (!isAddr(v)) return say('That is not a contract address.', true); setAddr(k, v); load(); }, false, true)) : null);
 }
 function describe(x) {
@@ -270,14 +289,14 @@ function treasuryStep() {
 }
 function lastStep() {
   const q = k => st.chk[k] && st.chk[k].ok ? `'${addrFor(k)}'` : 'null', any = KINDS.some(k => st.chk[k] && st.chk[k].ok);
-  const text = `ZAP = ${q('zap')}\n` + P.POOLS.map(x => `${x.id} pool farm = ${q(x.id)}`).join('\n');
+  const text = `ZAP = ${q('zap')}\nFEES = ${q('fees')}\n` + P.POOLS.map(x => `${x.id} pool farm = ${q(x.id)}`).join('\n');
   return step(4, 'Contracts in use', false, p('Nothing to do here if you deployed with the wallet above. These are the contracts found so far, in case you want to keep a note of them.'), el('pre', {}, text), el('div', { className: 'row' }, button('Copy settings', async () => { try { await navigator.clipboard.writeText(text); say('Copied.'); } catch { say('Select the text and copy it by hand.', true); } }, !any)));
 }
 function draw() {
   if (!st.old || !st.tre) { $('steps').replaceChildren(el('p', {}, 'Reading the contracts…')); return; }
   $('role').textContent = !st.me ? '' : [same(st.old.owner, st.me) && 'Staking owner', st.tre.isSigner && 'Treasury signer'].filter(Boolean).join(', ') || 'No special role';
   $('steps').replaceChildren(oldStep(),
-    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && KINDS.some(k => k !== 'zap' && st.chk[k] && st.chk[k].ok), p(['Deploy with the wallet ', link(P.OWNER), '. The site looks for contracts from that wallet and switches them on by itself, usually within a minute of a page reload.']), st.me && !same(st.me, P.OWNER) ? p('You are connected with a different wallet. Contracts deployed from it will not switch on.', 'no') : null, p('None of these has been audited, so start with small amounts. Rewards you add cannot be taken back.'), KINDS.map(deployRow), newPool()),
+    step(2, 'Deploy the new contracts', st.chk.zap && st.chk.zap.ok && KINDS.some(k => k !== 'zap' && k !== 'fees' && st.chk[k] && st.chk[k].ok), p(['Deploy with the wallet ', link(P.OWNER), '. The site looks for contracts from that wallet and switches them on by itself, usually within a minute of a page reload.']), st.me && !same(st.me, P.OWNER) ? p('You are connected with a different wallet. Contracts deployed from it will not switch on.', 'no') : null, p('None of these has been audited, so start with small amounts. Rewards you add cannot be taken back.'), KINDS.map(deployRow), newPool()),
     treasuryStep(), lastStep());
 }
 $('connect').addEventListener('click', () => st.me ? openWallet() : openWallets());

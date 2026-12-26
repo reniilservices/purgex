@@ -1,7 +1,7 @@
 {
   "name": "purgex",
   "private": true,
-  "scripts": { "build:setup": "node scripts/build-setup.js", "test": "node contracts/test/rewards.test.js && node contracts/test/zap.test.js" },
+  "scripts": { "build:setup": "node scripts/build-setup.js", "test": "node contracts/test/rewards.test.js && node contracts/test/zap.test.js && node contracts/test/fees.test.js" },
   "devDependencies": {
     "@openzeppelin/contracts": "5.0.2",
     "@uniswap/v2-core": "1.0.1",

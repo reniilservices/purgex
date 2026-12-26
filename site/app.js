@@ -178,6 +178,7 @@ function drawTicket() {
   if (list.length) {
     const rows = [['You sell for about', `${amount(got)} PLS`], ['', usd(got)]];
     if (buying) rows.push(['Which buys', b ? (b.out ? `${amount(b.out, target(state.get).dec)} ${coin}` : 'No quote') : 'Checking…'], [`Effect on ${coin} price`, b && b.out ? `${(impact * 100).toFixed(1)}% worse than quoted` : '']);
+    if (P.FEES && list.some(t => !t.direct && t.address !== A.WPLS)) rows.push(['PurgeX fee', '1%, already taken off']);
     rows.push(['Network cost, about', `${amount(gas)} PLS`]);
     kids.push(el('dl', { className: 'sums' }, rows.filter(r => r[1]).flatMap(([k, v], i) => [el('dt', {}, k), el('dd', { className: i === 0 ? 'big' : '' }, v)])));
     if (impact > 0.1) kids.push(el('p', { className: 'note' }, `The ${coin} pool is small, so this purchase loses about ${Math.round(impact * 100)}% to price movement. Taking PLS avoids that.`));
@@ -359,16 +360,17 @@ async function sellOne(t) {
     let [q] = await P.bestRoutes([{ from: t.address, to: A.WPLS, amt: bal }]);
     if (!q.router) { if (q.unknown) throw new P.Offline('no answer'); throw new Error('Its pool has gone'); }
     if (q.out < t.pls * bal / t.balance * 9n / 10n) throw new Error('The price dropped more than 10% since the check');
-    mark(s, 'now', 'Approve the exact amount in your wallet'); await approve(t.address, q.router, bal);
+    const via = t.direct ? null : P.FEES, to = via || q.router;
+    mark(s, 'now', 'Approve the exact amount in your wallet'); await approve(t.address, to, bal);
     // Approving takes time, so price it again on the approved exchange before selling.
     const fresh = P.words(await view(q.router, call('getAmountsOut(uint256,address[])', bal, q.path)));
     const quote = BigInt('0x' + fresh[fresh.length - 1]);
     if (quote < q.out * BigInt(100 - state.slip) / 100n) throw new Error('The price moved while you were approving');
     const min = quote * BigInt(Math.round((1 - (t.tax || 0)) * 100)) / 100n * BigInt(100 - state.slip) / 100n;
-    const data = P.sellData(bal, min, q.path, me);
-    try { await view(q.router, data, me); } catch (e) { if (e instanceof P.Offline) throw e; throw new Error('The sale would fail, so it was not sent'); }
+    const data = via ? P.feesCall(q.router, q.path, bal, min * 99n / 100n, true) : P.sellData(bal, min, q.path, me);
+    try { await view(to, data, me); } catch (e) { if (e instanceof P.Offline) throw e; throw new Error('The sale would fail, so it was not sent'); }
     mark(s, 'now', 'Confirm the sale in your wallet');
-    const r = await send({ to: q.router, data }), got = plsFrom(r.logs, q.router);
+    const r = await send({ to, data }), got = plsFrom(r.logs, to);
     state.run.got += got; state.run.sold.push(t.address); mark(s, 'ok', `${amount(got)} PLS on ${q.venue}`, r.hash);
   } catch (e) { return failed(s, e); }
 }
@@ -477,7 +479,7 @@ function askSwap(quiet) {
   clearTimeout(sw.timer); const no = ++sw.no, a = coinOf(sw.from), b = coinOf(sw.to), v = parse(sw.amt, a.dec);
   if (!quiet) { sw.q = null; sw.sure = false; } showQuote(); if (!v) return;
   sw.timer = setTimeout(async () => {
-    let q; try { q = await P.swapRoute(a.addr, b.addr, v); if (!q.out) q = { err: q.unknown ? 'PulseChain is not answering. Trying again soon.' : 'Nobody trades that amount of these two coins.' }; } catch (e) { q = { err: plain(e) }; }
+    let q; try { q = await P.swapQuote(a.addr, b.addr, v); if (!q.out) q = { err: q.unknown ? 'PulseChain is not answering. Trying again soon.' : 'Nobody trades that amount of these two coins.' }; } catch (e) { q = { err: plain(e) }; }
     if (no !== sw.no || sw.busy) return; sw.q = q; showQuote();
     sw.timer = setTimeout(() => { if (current() === 'swap' && !sw.busy && no === sw.no) askSwap(true); }, 20000); // keep the price fresh
   }, quiet ? 0 : 300);
@@ -492,7 +494,7 @@ function showQuote() {
   else {
     const names = q.path.map(x => (P.SWAP.find(c => c.addr === x) || { sym: '?' }).sym), one = Number(q.out) / 10 ** b.dec / (Number(v) / 10 ** a.dec), flip = one < 0.001;
     const rate = flip ? `1 ${b.sym} = ${(1 / one).toLocaleString('en', { maximumSignificantDigits: 5 })} ${a.sym}` : `1 ${a.sym} = ${one.toLocaleString('en', { maximumSignificantDigits: 5 })} ${b.sym}`;
-    kids.push(el('dl', { className: 'sums' }, [['You get about', `${amount(q.out, b.dec)} ${b.sym}`], ['At least', `${amount(q.out * BigInt(100 - state.slip) / 100n, b.dec)} ${b.sym}`], ['Price', rate], ['Lost to price movement', q.impact === undefined ? 'Too small to measure' : `${(q.impact * 100).toFixed(1)}%`], ['Route', `${q.venue}: ${names.join(' to ')}`], ['Network cost, about', sw.gp ? `${amount(swapGas(q) * sw.gp)} PLS` : '']].filter(r => r[1]).flatMap(([k, t], i) => [el('dt', {}, k), el('dd', { className: i ? '' : 'big' }, t)])));
+    kids.push(el('dl', { className: 'sums' }, [['You get about', `${amount(q.out, b.dec)} ${b.sym}`], ['At least', `${amount(q.out * BigInt(100 - state.slip) / 100n, b.dec)} ${b.sym}`], ['Price', rate], ['PurgeX fee, 0.3%', q.via ? `${amount(q.fee, (q.feeIn ? a : b).dec)} ${(q.feeIn ? a : b).sym}` : ''], ['Lost to price movement', q.impact === undefined ? 'Too small to measure' : `${(q.impact * 100).toFixed(1)}%`], ['Route', `${q.venue}: ${names.join(' to ')}`], ['Network cost, about', sw.gp ? `${amount(swapGas(q) * sw.gp)} PLS` : '']].filter(r => r[1]).flatMap(([k, t], i) => [el('dt', {}, k), el('dd', { className: i ? '' : 'big' }, t)])));
     if ((q.impact || 0) > 0.05) kids.push(el('p', { className: 'note' }, `The pools for this pair are small, so an amount this size moves the price a lot. A smaller swap gets a better rate.`));
     if (big) kids.push(el('label', { className: 'opt' }, el('input', { type: 'checkbox', checked: sw.sure, on: { change: e => { sw.sure = e.target.checked; showQuote(); } } }), `Swap anyway and lose about ${Math.round(q.impact * 100)}%`));
   }
@@ -518,16 +520,17 @@ function drawSwap() {
 async function doSwap() {
   const me = state.account, a = coinOf(sw.from), b = coinOf(sw.to), v = parse(sw.amt, a.dec), seen = sw.q.out;
   sw.busy = true; sw.no++; clearTimeout(sw.timer); sw.msg = ['Check your wallet…']; drawSwap();
-  const q = sw.q;
+  const q = sw.q, to = q.via || q.router;
   try { await withTx(`Swap ${sw.amt} ${a.sym} for ${b.sym}`, 'Done', async () => {
-    if (!a.native) await approve(a.addr, q.router, v);
+    if (!a.native) await approve(a.addr, to, v);
     // Price the same route again: time may have passed, and the approval belongs to this exchange.
-    const w = P.words(await view(q.router, call('getAmountsOut(uint256,address[])', v, q.path))), out = BigInt('0x' + w[w.length - 1]);
+    const out = await P.netQuote(q.via, q.router, q.path, v);
     if (out < less(seen)) throw new Error('The price moved. Check the new price and try again');
     const min = less(out), end = deadline();
-    const tx = a.native ? { value: v, data: call('swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)', min, q.path, me, end) }
+    const tx = q.via ? { value: a.native ? v : 0n, data: P.feesCall(q.router, q.path, a.native ? 0n : v, min, false) }
+      : a.native ? { value: v, data: call('swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)', min, q.path, me, end) }
       : { data: call(b.native ? 'swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)' : 'swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)', v, min, q.path, me, end) };
-    const r = await send({ to: q.router, ...tx }), got = b.native ? plsFrom(r.logs, q.router) : tokenTo(r.logs, b.addr, me);
+    const r = await send({ to, ...tx }), got = b.native ? plsFrom(r.logs, to) : tokenTo(r.logs, b.addr, me);
     sw.msg = [[`Done. You got ${amount(got, b.dec)} ${b.sym}. `, out_(r.hash)]]; sw.amt = ''; return `You got ${amount(got, b.dec)} ${b.sym}`; });
   } catch (e) { sw.msg = [e instanceof Pending ? 'Not confirmed yet. Check the explorer before trying again.' : rejected(e) ? 'Cancelled. Nothing was swapped.' : plain(e), true]; }
   sw.busy = false; sw.q = null; sw.sure = false; await loadSwap(); if (sw.amt) askSwap();
@@ -727,10 +730,13 @@ async function loadProof() {
     ['Treasury', [`${amount(j.treasury)} PRGX. Moving it needs ${j.required} of ${j.signers} signatures`], A.TREASURY],
     ['Main pool', [`${amount(j.poolPrgx)} PRGX and ${amount(j.poolPls)} PLS${usd}. A pool this size moves on small trades`], A.POOL],
     ...LOCKS.map(([n, a, d]) => [n, [`Locked until ${d}`], a]),
-    ['Selling fee', ['None. You pay the exchange’s own swap fee and the network fee'], null],
+    ['Selling fee', [P.FEES ? '1% when selling junk and 0.3% on the Swap page. Half of it buys and burns PRGX, half goes to pool rewards' : 'None. You pay the exchange’s own swap fee and the network fee'], P.FEES],
   ];
   box.replaceChildren(el('table', { className: 'proof' }, el('tbody', {}, rows.map(([k, [v, watch], a]) => el('tr', {}, el('th', { scope: 'row' }, k), el('td', { className: watch ? 'watch' : '' }, v + '.'), el('td', {}, a ? out(`${SCAN}/address/${a}`, short(a)) : ''))))));
 }
+
+// The wording about fees follows whether the fee contract is in use.
+P.findContracts().catch(() => {}).then(() => { if (!P.FEES) return; $('fee-swap').textContent = 'PurgeX keeps 0.3%: half of that buys and burns PRGX, and half goes to pool rewards.'; $('fee-sell').textContent = 'It keeps 1% of each sale: half buys and burns PRGX, half goes to pool rewards. It never holds your tokens.'; });
 
 /* ---------- live chart ---------- */
 // GeckoTerminal's own chart, in a frame. Only pools it prices in PRGX (its USDC pool page charts USDC). Daily view: PRGX trades too rarely to fill a shorter one.

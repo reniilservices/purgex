@@ -227,22 +227,24 @@ function allowanceSlots(owner, spender) {
   return BASES.flatMap(b => ['0x' + h(spender, '0x' + h(owner, b)), '0x' + h('0x' + h(b, owner), spender)]);
 }
 const sellData = (amt, min, path, to) => call('swapExactTokensForETHSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)', amt, min, path, to, Math.floor(Date.now() / 1000) + 1200);
+// With the fee contract the same sale goes through it: it takes 1% of the PLS and pays the rest out.
+const feesCall = (router, path, amt, min, junk) => call('swap(address,address[],uint256,uint256,bool,uint256)', router, path, amt, min, junk ? 1n : 0n, Math.floor(Date.now() / 1000) + 1200);
 const TIERS = [[0.98, 0], [0.9, 0.1], [0.75, 0.25], [0.5, 0.5]];
-async function sellTest(owner, toks) {
-  const slots = {};
-  for (const r of ROUTERS) slots[r.router] = allowanceSlots(owner, r.router);
-  const a = await rpcBatch(toks.map(t => ['eth_call', [{ to: t.address, data: call('allowance(address,address)', owner, t.route.router) }, 'latest',
-    { [t.address]: { stateDiff: Object.fromEntries(slots[t.route.router].map((s, i) => [s, '0x' + w(MAX - BigInt(i))])) } }]]), 6);
+async function sellTest(owner, toks, via) {
+  const slots = {}, seller = t => via || t.route.router;
+  for (const r of via ? [via] : ROUTERS.map(x => x.router)) slots[r] = allowanceSlots(owner, r);
+  const a = await rpcBatch(toks.map(t => ['eth_call', [{ to: t.address, data: call('allowance(address,address)', owner, seller(t)) }, 'latest',
+    { [t.address]: { stateDiff: Object.fromEntries(slots[seller(t)].map((s, i) => [s, '0x' + w(MAX - BigInt(i))])) } }]]), 6);
   const jobs = [];
   toks.forEach((t, i) => {
     const v = a[i].ok ? num(a[i].data) : null;
     if (v === null) { t.sell = 'untested'; return; }
     let over = {};
-    const len = BigInt(slots[t.route.router].length);
+    const len = BigInt(slots[seller(t)].length);
     const idx = [256n, 128n, 96n].map(k => (1n << k) - 1n - v).find(d => d >= 0n && d < len); // some tokens store allowances in fewer bits
-    if (idx !== undefined) over = { [t.address]: { stateDiff: { [slots[t.route.router][Number(idx)]]: '0x' + w(MAX) } } };
+    if (idx !== undefined) over = { [t.address]: { stateDiff: { [slots[seller(t)][Number(idx)]]: '0x' + w(MAX) } } };
     else if (v < t.balance) { t.sell = 'untested'; return; }
-    for (const m of [...TIERS.map(x => x[0]), 0]) jobs.push({ t, m, req: ['eth_call', [{ from: owner, to: t.route.router, data: sellData(t.balance, t.route.out * BigInt(Math.round(m * 1000)) / 1000n, t.route.path, owner) }, 'latest', over]] });
+    for (const m of [...TIERS.map(x => x[0]), 0]) jobs.push({ t, m, req: ['eth_call', [{ from: owner, to: seller(t), data: via ? feesCall(t.route.router, t.route.path, t.balance, t.route.out * 99n / 100n * BigInt(Math.round(m * 1000)) / 1000n, true) : sellData(t.balance, t.route.out * BigInt(Math.round(m * 1000)) / 1000n, t.route.path, owner) }, 'latest', over]] });
   });
   const res = await rpcBatch(jobs.map(j => j.req));
   for (const t of new Set(jobs.map(j => j.t))) {
@@ -312,7 +314,12 @@ async function inspect(owner, metas, ctx) {
   });
   const test = priced.filter(t => t.route && t.pls > t.gas);
   ctx.note && ctx.note('test', test.length);
-  await sellTest(owner, test);
+  await findContracts().catch(() => {}); const via = root.PX.FEES;
+  await sellTest(owner, test, via);
+  if (via) { // a token that only sells on the exchange itself is sold there, without our fee
+    const rest = test.filter(t => t.sell !== 'ok'); rest.forEach(t => { t.direct = true; }); if (rest.length) await sellTest(owner, rest);
+    test.filter(t => !t.direct).forEach(t => { t.pls = t.pls * 99n / 100n; t.usd = ctx.plsUsd ? Number(t.pls) / 1e18 * ctx.plsUsd : null; });
+  }
   toks.forEach(t => describe(t));
   return toks;
 }
@@ -346,6 +353,18 @@ function sort(t, limit) {
 async function context(note) {
   const [gp, usd] = await Promise.all([rpc('eth_gasPrice'), plsUsd()]);
   return { gasPrice: BigInt(gp), plsUsd: usd, note };
+}
+// The contract takes its 0.3% before the swap when paying in PLS or PRGX, or when neither side is one of them; else from what comes out.
+const isCore = a => a === A.WPLS || a === A.PRGX, feeFirst = (from, to) => isCore(from) || !isCore(to), SWAP_BPS = 30n;
+async function netQuote(via, router, path, amt) {
+  const first = feeFirst(path[0], path[path.length - 1]), o = words(await view(router, amountsOut(via && first ? amt - amt * SWAP_BPS / 10000n : amt, path))), out = BigInt('0x' + o[o.length - 1]);
+  return via && !first ? out - out * SWAP_BPS / 10000n : out;
+}
+async function swapQuote(from, to, amt) {
+  await findContracts().catch(() => {}); const via = root.PX.FEES || null, first = feeFirst(from, to), fee = amt * SWAP_BPS / 10000n;
+  const q = await root.PX.swapRoute(from, to, via && first ? amt - fee : amt);
+  if (!via || !q.out) return { ...q, via };
+  const cut = first ? 0n : q.out * SWAP_BPS / 10000n; return { ...q, via, out: q.out - cut, fee: first ? fee : cut, feeIn: first };
 }
 async function scan(owner, note = () => {}) {
   owner = owner.toLowerCase();
@@ -426,10 +445,12 @@ async function pools(user) {
 
 /* Joining with one token. ZAP: address of the deployed PurgeXZap contract. While null, the site looks for one that the owner's wallet deployed. */
 const ZAP = null;
+/* Swaps and sales through PurgeXFees, which keeps 0.3% or 1%. While null and none is found, both go straight to the exchanges with no fee. */
+const FEES = null;
 /* Finding the owner's contracts. An address made by a wallet follows from the wallet and its transaction number, so nobody else can put a contract there,
    and the code must match the fingerprint of the contracts in this repo. So a deployment switches itself on without a new upload. */
 const OWNER = '0x8544b3d5aa336dfc9290be50defcb69593d6eec7', FROM_NONCE = 280, SPAN = 160;
-const PRINT = {"zap":[5684,"0xb8ddd2334be069b1a2a45d957532d8745241a3142e9fa793b659223e00d2fa87"],"farm":[4528,"0xae74bcb9d389228a222ecde14ff0a6df2113264bcbb8f46e05a5104b04582bd7"]};
+const PRINT = {"zap":[5684,"0xb8ddd2334be069b1a2a45d957532d8745241a3142e9fa793b659223e00d2fa87"],"farm":[4528,"0xae74bcb9d389228a222ecde14ff0a6df2113264bcbb8f46e05a5104b04582bd7"],"fees":[7020,"0xb867a190b024f39e53a0b77893e3f83c9538c156566c2dadc004c4c2b83cc945"]};
 const hexBytes = h => Uint8Array.from(h.match(/../g) || [], x => parseInt(x, 16));
 function madeAt(from, nonce) {
   let n = nonce ? nonce.toString(16) : ''; if (n.length % 2) n = '0' + n;
@@ -441,17 +462,19 @@ function findContracts(again) {
   if (!finding || again) finding = (async () => {
     const count = Number(BigInt(await rpc('eth_getTransactionCount', [OWNER, 'latest']))), at = [];
     for (let n = FROM_NONCE; n < Math.min(count, FROM_NONCE + SPAN); n++) at.push(madeAt(OWNER, n));
-    const got = await rpcBatch(at.map(a => ['eth_getCode', [a, 'latest']])), out = { zap: null, farms: {} };
+    const got = await rpcBatch(at.map(a => ['eth_getCode', [a, 'latest']])), out = { zap: null, fees: null, farms: {} };
     const is = (hex, kind, known) => { let c = hex.slice(2); if (c.length / 2 !== PRINT[kind][0]) return false; for (const k of known) c = c.replaceAll(w(k), w(0)); return '0x' + keccak(hexBytes(c)) === PRINT[kind][1]; };
     for (let i = 0; i < at.length; i++) {
       const code = got[i].ok && got[i].data; if (!code || code === '0x') continue;
       if (is(code, 'zap', [A.PRGX, A.WPLS, ROUTERS[1].factory, V2])) { out.zap = at[i]; continue; }
+      if (is(code, 'fees', [A.PRGX, A.WPLS, OWNER, ...ROUTERS.map(r => r.router)])) { out.fees = at[i]; continue; }
       for (const p of POOLS) if (p.pair && is(code, 'farm', [p.pair, A.PRGX])) {
         const r = await multi([[at[i], call('stakingToken()')], [at[i], call('periodFinish()')]]), old = out.farms[p.id];
         if (r.every(x => x.ok) && asAddr(r[0].data) === p.pair && (!old || num(r[1].data) > 0n || !old.funded)) out.farms[p.id] = { at: at[i], funded: num(r[1].data) > 0n }; // newest one with rewards wins
       }
     }
     if (!root.PX.ZAP && out.zap) root.PX.ZAP = out.zap;
+    if (!root.PX.FEES && out.fees) root.PX.FEES = out.fees;
     for (const p of POOLS) if (!p.farm && out.farms[p.id]) p.farm = out.farms[p.id].at;
     return out;
   })().catch(e => { finding = null; throw e; });
@@ -525,5 +548,5 @@ async function firstAccount(p) {
 }
 // Stop only if the wallet names other accounts. Some wallets answer with an empty list; the sender is in the transaction, so they still check it.
 const accountMoved = (answer, from) => { const l = asList(answer); return l.length > 0 && !l.includes(from.toLowerCase()); };
-root.PX = { findContracts, yearly, feeYearly, OWNER, walletList, firstAccount, accountMoved, SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
+root.PX = { FEES, feesCall, netQuote, swapQuote, findContracts, yearly, feeYearly, OWNER, walletList, firstAccount, accountMoved, SWAP, swapRoute, stats, holders, history, moveTest, moveData, livePools, STAKE, oldEarned, ZAP, zapQuote, V2, POOLS, pools, A, ROUTERS, CORE, keccak, sel, topic, call, words, num, asAddr, rpc, view, multi, rpcBatch, plsUsd, bestRoutes, buyRoute, sellData, sellTest, scan, scanOne, sort, project, discover, inspect, context, Reverted, Offline, sleep, w };
 })(typeof window === 'undefined' ? globalThis : window);
